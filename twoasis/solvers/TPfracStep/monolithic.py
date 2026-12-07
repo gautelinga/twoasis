@@ -420,7 +420,7 @@ class CoupledCHNS:
             else:
                 raise RuntimeError("timestep {}: the coupled CH-NS solve failed (PETSc "
                                    "reason {})".format(tstep, reason))
-        telemetry.current.count("chns", its or 1)
+        telemetry.current.count("chns", its if self.method == "iterative" else 1)
         if self.method == "iterative":
             telemetry.current.count("chns_pf", self.pc.its[0])
             telemetry.current.count("chns_ns", self.pc.its[1])

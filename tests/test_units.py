@@ -52,6 +52,19 @@ def test_krylov_other_settings_pass_through(krylov):
     assert params("pressure_krylov_solver", d["pressure_krylov_solver"], glob)["monitor_convergence"]
 
 
+def test_krylov_per_solver_absolute_tolerance(krylov):
+    """A solver's own absolute tolerance (any Krylov parameter it gives) wins over the
+    global one, for that solver alone: the coupled CH-NS solve's included."""
+    params, d, _ = krylov
+    glob = dict(d["krylov_solvers"], absolute_tolerance=1e-12)
+    assert params("chns_solver", {"absolute_tolerance": 1e-16}, glob)["absolute_tolerance"] == 1e-16
+    assert params("chns_solver", {}, glob)["absolute_tolerance"] == 1e-12
+    cfg = dict(d["pressure_krylov_solver"], absolute_tolerance=1e-14)
+    assert params("pressure_krylov_solver", cfg, glob)["absolute_tolerance"] == 1e-14
+    assert params("velocity_update_solver", d["velocity_update_solver"],
+                  glob)["absolute_tolerance"] == 1e-12
+
+
 def ksp_of(solver_type, preconditioner_type, **cfg):
     from twoasis.solvers.TPfracStep import krylov_solver
     cfg.update(solver_type=solver_type, preconditioner_type=preconditioner_type)

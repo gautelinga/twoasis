@@ -93,8 +93,13 @@ if scalar_components:
 # Use one quadrature degree for all forms. The form compiler's automatic estimate
 # is very high for forms with variable coefficients (density, viscosity, the
 # phase-field potential), which makes assembly slow for little gain in accuracy.
+# The default follows the highest degree among the velocity and the phase field (phi
+# and g, whose defaults are set below): a phase field above the velocity's degree
+# integrated at the velocity's rule leaves the coupled CH-NS step unable to converge.
 if quadrature_degree is None:
-    quadrature_degree = 2 * velocity_degree + 1
+    _phi_degree = pressure_degree if phase_field_degree is None else phase_field_degree
+    _g_degree = _phi_degree if chemical_potential_degree is None else chemical_potential_degree
+    quadrature_degree = 2 * max(velocity_degree, _phi_degree, _g_degree) + 1
 parameters["form_compiler"]["quadrature_degree"] = quadrature_degree
 parameters["form_compiler"]["cpp_optimize_flags"] = "-O3"
 

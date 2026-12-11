@@ -100,7 +100,8 @@ NS_parameters.update(
                          # (chosen when twoasis.backend is imported; see its docstring)
     telemetry=False,     # write Stats/telemetry.jsonl: per-step times, Krylov iterations and
                          # preconditioner setups (twoasis/common/telemetry.py)
-    quadrature_degree=None,        # quadrature degree for all forms; None means 2*velocity_degree + 1
+    quadrature_degree=None,        # quadrature degree for all forms; None means 2*max(velocity_degree,
+                                   # phase_field_degree, chemical_potential_degree) + 1
 
     # Phase field parameters
     phase_field_degree=None,         # degree of phi; None means pressure_degree

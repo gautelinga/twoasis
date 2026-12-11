@@ -1,5 +1,6 @@
 """Solver options that the default runs do not use. Each is compared with the
 corresponding default run, so that an option that stops working is noticed."""
+import json
 import shutil
 from pathlib import Path
 
@@ -78,6 +79,22 @@ def test_velocity_degree_phase_field(tmp_path, request):
     golden_compare(request, "bubble_p2_phase_field_bdf",
                    {name: float(td[-1, COLS[name]])
                     for name in ["u0m", "phim", "E_kin", "E_int", "vol_c"]})
+
+
+def test_cubic_phase_field_converges(tmp_path):
+    """A phase field of degree 3 above a P2-P1 flow, through the coupled CH-NS step at the
+    default quadrature degree, which follows the phase field's degree: every step's outer
+    solve converges (well under its iteration limit), and mass is conserved. Needs a feluga
+    that writes fields of degree 3 (feluga.vtkhdf)."""
+    pytest.importorskip("feluga.vtkhdf")
+    run_twoasis(tmp_path, solver="BDF", T=0.01, phase_field_degree=3, chns_solve="coupled",
+                telemetry=True, **BUBBLE)
+    td = load_tdata(tmp_path)
+    assert np.isfinite(td).all()
+    assert_mass_conserved(td, MASS_TOL)
+    steps = [json.loads(line) for line in
+             next(Path(tmp_path).rglob("telemetry.jsonl")).read_text().splitlines()]
+    assert steps and all(0 < s["solvers"]["chns"]["its"] < 50 for s in steps), steps
 
 
 SET_FORCING = '''

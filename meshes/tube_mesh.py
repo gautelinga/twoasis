@@ -45,19 +45,26 @@ def parse_args():
     parser.add_argument("-L", type=float, default=4, help="Length")
     parser.add_argument("-R", type=float, default=0.5, help="Radius")
     parser.add_argument("-res", type=float, default=0.1, help="Resolution")
+    parser.add_argument("-seed", type=int, default=0,
+                        help="another mesh of about the same size: made at res*(1 + seed/200), as "
+                             "channel_mesh.py (gmsh's own random seed leaves the mesh as it is)")
+    parser.add_argument("-o", default="tube.h5", help="output file")
     parser.add_argument("--show", action="store_true", help="Show (XDMF)")
     return parser.parse_args()
 
 def xysort(xy):
-    ind = np.lexsort((xy[:, 1], xy[:, 0]))    
+    # sort on coordinates rounded to 1e-9: equal x to round-off would otherwise order by noise
+    r = np.round(xy, 9)
+    ind = np.lexsort((r[:, 1], r[:, 0]))
     return xy[ind, :]
 
 if __name__ == "__main__":
     args = parse_args()
 
-    tmpname = "tmp_tube"
+    tmpname = f"tmp_tube_{os.getpid()}"     # unique: several can run side by side
+    res = args.res * (1 + args.seed / 200)
     with open(f"{tmpname}.geo", "w") as ofile:
-        code = gmsh_code_tube_header.format(L=args.L, R=args.R, res=args.res) + gmesh_code_tube_body
+        code = gmsh_code_tube_header.format(L=args.L, R=args.R, res=res) + gmesh_code_tube_body
         ofile.write(code)
 
     # gmsh's Python API, which needs no gmsh executable on the path.
@@ -92,7 +99,7 @@ if __name__ == "__main__":
     assert(dxymax < eps)
 
     mesh = numpy_to_dolfin(nodes, elems)
-    with df.HDF5File(mesh.mpi_comm(), "tube.h5", "w") as h5f:
+    with df.HDF5File(mesh.mpi_comm(), args.o, "w") as h5f:
         h5f.write(mesh, "mesh")
 
     if args.show:

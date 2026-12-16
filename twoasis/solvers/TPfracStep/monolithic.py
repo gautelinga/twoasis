@@ -387,10 +387,12 @@ class CoupledCHNS:
 
     @staticmethod
     def _p1(A, X):
-        """A's values replaced by X's, X's pattern within A's (the same cells' dofs)."""
+        """A's values replaced by X's, X's pattern within A's (the same cells' dofs); X is
+        destroyed here (a dropped petsc4py product is never freed: ~10 MB a step)."""
         from petsc4py import PETSc
         A.zeroEntries()
         A.axpy(1.0, X, structure=PETSc.Mat.Structure.SUBSET_NONZERO_PATTERN)
+        X.destroy()
 
     def solve(self, b_tmp, b_pf, x_, b, rho_inv_, alpha, dp_, tstep, reuse_velocity=False,
               reuse_pressure=False, mobility=None, reuse_phase_field=False):

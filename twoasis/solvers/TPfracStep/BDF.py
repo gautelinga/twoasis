@@ -25,7 +25,7 @@ from twoasis.solvers.TPfracStep import (
     projection_solver,
     krylov_solver_parameters, rebuild_step, rotational_fields,
     rotational_pressure_update as pressure_update, set_mixed_fields, velocity_matrices,
-    convection_form)
+    convection_form, degenerate_mobility, wall_relaxation_coefficient)
 from twoasis.solvers.TPfracStep import coupled as _coupled
 from twoasis.solvers.TPfracStep import monolithic as _monolithic
 from twoasis.solvers.TPfracStep import switch as _switch
@@ -64,7 +64,8 @@ def setup(u_components, u, v, p, q, bcs, #dt,
           GradFunction, PhiGradRHS, DivRHS, TPsource, krylov_solvers, b,
           velocity_pressure_solve, coupled_krylov_solver, skew_convection, chns_solve,
           chns_solver, VV, dt, NS_parameters, phase_field_krylov_solver, pf_sol=None,
-          dt_split_max=None, **NS_namespace):
+          dt_split_max=None, mobility_degeneracy=0, mobility_floor=1e-3, wall_friction=0.0,
+          **NS_namespace):
     """Preassemble matrices."""
     sigma_bar = sigma * 3./(2*math.sqrt(2))
 
@@ -96,12 +97,23 @@ def setup(u_components, u, v, p, q, bcs, #dt,
     # Phase-field matrices and forms. phase_field_assemble adds the time-derivative
     # term alpha[0] times phi's mass matrix to the constant part whenever alpha[0]
     # changes: on the first step, and when switching from BDF1 to BDF2.
-    pf = phase_field_system(phi, xi, g, eta, phi_1, u_adv, normal, M, sigma, sigma_bar,
-                            epsilon, angles, ds, advection=chns_solve != "coupled")
-
     # phi* (and g*): the phase field extrapolated to the new time level, for the coupled
-    # step
+    # step and for a degenerate mobility (phig_m: phig_s, or a Function of its own)
     phig_s = Function(VV['phig']) if chns_solve in ("coupled", "auto") else None
+    phig_m = mobility = None
+    if mobility_degeneracy:
+        phig_m = phig_s if phig_s is not None else Function(VV['phig'])
+        mobility = degenerate_mobility(M, phig_m[0], mobility_degeneracy, mobility_floor)
+        info_blue("Degenerate mobility: M ((1 - phi*^2)_+^{} + {})".format(
+            mobility_degeneracy, mobility_floor))
+    relax = None
+    if wall_friction:
+        relax = Constant(wall_relaxation_coefficient(wall_friction, epsilon))
+        info_blue("Wall relaxation: friction {}, 1/Gamma {:.4g}".format(
+            wall_friction, float(relax)))
+    pf = phase_field_system(phi, xi, g, eta, phi_1, u_adv, normal, M, sigma, sigma_bar,
+                            epsilon, angles, ds, advection=chns_solve != "coupled",
+                            mobility=mobility, wall_relaxation=relax)
 
     # Allocate a dictionary of Functions for holding and computing pressure gradients
     gradp = {ui: GradFunction(p_, V, i=i, name='dpd' + ('x', 'y', 'z')[i],
@@ -200,7 +212,7 @@ def setup(u_components, u, v, p, q, bcs, #dt,
                                      NS_parameters.get("chns_mode"), on_switch=on_switch)
         NS_parameters["chns_mode"] = chns_switch.mode
         info_blue("chns_solve='auto': starting with the {} step".format(chns_switch.mode))
-    d.update(coupled=coupled, chns=chns, chns_switch=chns_switch, phig_s=phig_s)
+    d.update(coupled=coupled, chns=chns, chns_switch=chns_switch, phig_s=phig_s, phig_m=phig_m)
     return d
 
 
@@ -364,7 +376,8 @@ def phase_field_solve(chns, x_, x_1, x_2, beta, bcs, Apf, Apf_alpha, b, phig_s, 
 def phase_field_assemble(t, tstep, dt, Apf, Mpf, Lpft, a_pf_full, Apf_alpha,
                          b, x_1, x_2, u_adv, u_components, alpha,
                          beta, bdf_order, bdf1_tstep, fpf, bpf, NS_parameters, phig_s,
-                         chns_switch=None, a_pf_forms=None, **NS_namespace):
+                         chns_switch=None, a_pf_forms=None, Mw=None, phig_m=None,
+                         **NS_namespace):
     """Assemble phase field equation (with chns_solve="auto" the form of the step's
     mode: with the advection for a split step, without for a coupled one)."""
     if chns_switch is not None:
@@ -401,9 +414,10 @@ def phase_field_assemble(t, tstep, dt, Apf, Mpf, Lpft, a_pf_full, Apf_alpha,
         u_adv[i].vector().axpy(beta[0], x_1[ui])
         u_adv[i].vector().axpy(beta[1], x_2[ui])
 
-    # phi* and g*, extrapolated as the convecting velocity
-    if phig_s is not None:
-        x = phig_s.vector()
+    # phi* and g*, extrapolated as the convecting velocity (also the degenerate
+    # mobility's phase, phig_m, when it is not phig_s)
+    for f in {id(f): f for f in (phig_s, phig_m) if f is not None}.values():
+        x = f.vector()
         x.zero()
         x.axpy(beta[0], x_1['phig'])
         x.axpy(beta[1], x_2['phig'])
@@ -416,5 +430,8 @@ def phase_field_assemble(t, tstep, dt, Apf, Mpf, Lpft, a_pf_full, Apf_alpha,
     # Add mass
     axpy(b['phig'], -alpha[1], mult(Mpf[0], x_1['phig']))
     axpy(b['phig'], -alpha[2], mult(Mpf[0], x_2['phig']))
+    if Mw is not None:      # the walls' relaxation: its time derivative's earlier levels
+        axpy(b['phig'], -alpha[1], mult(Mw, x_1['phig'], slot="mult_w"))
+        axpy(b['phig'], -alpha[2], mult(Mw, x_2['phig'], slot="mult_w"))
 
     t1.stop()

@@ -313,21 +313,54 @@ class PhaseFieldSchur:
             self.H_coefficients = new
 
     def system_H(self):
-        """H1 = B + beta Mphi and H2 = G + delta Mphi, G = -D, from this setup's B, D."""
+        """H1 = B + beta Mphi and H2 = G + delta Mphi, G = -D, from this setup's B, D.
+
+        With a variable mobility m (B = the m-weighted stiffness), beta and delta vary
+        with it, beta_i = sqrt(alpha m_i/k), delta_i = sqrt(alpha k/m_i) (k = sigma_bar
+        eps; beta_i delta_i = alpha), as diagonal scalings D_b^1/2 Mphi D_b^1/2: each
+        node's two error terms balanced with its own mobility, read off the system as
+        m_i = B_ii/K_ii (K phi's stiffness). A constant mobility (m_i all within 1e-8 of
+        each other) takes the scalar beta, delta of self.mobility."""
         from petsc4py import PETSc
-        r = math.sqrt(self.alpha * self.c)
-        beta, delta = r / self.k, r / self.mobility
         same = PETSc.Mat.Structure.SUBSET_NONZERO_PATTERN
         H1 = self.B.copy()
-        H1.axpy(beta, self.Mphi, same)
         H2 = self.D.copy()
         H2.scale(-1.0)
-        H2.axpy(delta, self.Mphi, same)
+        m = self.local_mobility()
+        if m is None:
+            r = math.sqrt(self.alpha * self.c)
+            beta, delta = r / self.k, r / self.mobility
+            H1.axpy(beta, self.Mphi, same)
+            H2.axpy(delta, self.Mphi, same)
+        else:
+            for H, w in ((H1, self.alpha / self.k * m), (H2, self.alpha * self.k / m)):
+                w.sqrtabs()
+                w.sqrtabs()                 # (sqrt of the weight) for D^1/2 M D^1/2
+                Mw = self.Mphi.copy()
+                Mw.diagonalScale(L=w, R=w)
+                H.axpy(1.0, Mw, same)
+                Mw.destroy()
         for H in (H1, H2):
             H.zeroRowsColumns(self.fixed, diag=1.)
         self.kH.setOperators(H1)
         self.kH2.setOperators(H2)
         self.second = self.kH2
+
+    def local_mobility(self):
+        """The mobility at phi's nodes, B_ii/K_ii (a PETSc Vec), or None if it is constant."""
+        if getattr(self, "Kdiag", None) is None:
+            K = self.block(self.Kphi_form)
+            self.Kdiag = K.getDiagonal()
+            K.destroy()
+        m = self.B.getDiagonal()
+        m.pointwiseDivide(m, self.Kdiag)
+        lo, hi = m.min()[1], m.max()[1]
+        if hi - lo <= 1e-8 * abs(hi):
+            m.destroy()
+            return None
+        m.abs()
+        m.shift(1e-300)
+        return m
 
     def shifts(self):
         """The mass shifts of H1 and H2 (one when they are the same)."""
@@ -796,7 +829,7 @@ def convection_form(w, u, v, skew, coefficient=1.0):
 
 
 def phase_field_system(phi, xi, g, eta, phi_1, u_adv, normal, M, sigma, sigma_bar,
-                       epsilon, angles, ds, advection=True):
+                       epsilon, angles, ds, advection=True, mobility=None, wall_relaxation=None):
     """Forms and matrices of the (phi, g) system of the Cahn-Hilliard equation.
 
     The double-well potential is linearized about phi_1 (tangent line), with an
@@ -813,6 +846,16 @@ def phase_field_system(phi, xi, g, eta, phi_1, u_adv, normal, M, sigma, sigma_ba
     has it in a block of its own). a_pf_forms holds both, "split" (with advection) and
     "coupled" (without), with the same alpha0, for steps that switch between the two
     (chns_solve="auto", switch.py).
+
+    `mobility`, if given, is the mobility's UFL expression in place of the constant M
+    (a degenerate mobility, degenerate_mobility). `wall_relaxation`, if given, is 1/Gamma
+    (a Constant) of the walls' relaxation condition Dphi/Dt = -Gamma L(phi), L =
+    sigma_bar eps dphi/dn - sigma cos(theta) f_w'(phi), on the walls with a contact
+    angle: the term -(1/Gamma) dphi/dt psi ds in g's equation (the walls are no-slip, so
+    Dphi/Dt = dphi/dt there). Its time derivative's new level, alpha0 phi, is in the form;
+    Mw (returned; None without relaxation) is its wall mass matrix, -(1/Gamma) phi eta ds,
+    with which the caller adds the earlier levels to the right-hand side as it does with
+    Mpf.
     """
     fprime = potential_linear_derivative(phi, phi_1)
     fwprime = wall_potential_linear_derivative(phi, phi_1)
@@ -825,15 +868,37 @@ def phase_field_system(phi, xi, g, eta, phi_1, u_adv, normal, M, sigma, sigma_ba
     # Conservative advection of phi: -int phi (u.grad xi) dx + int (u.n) phi xi ds.
     # The boundary term gives the right flux at open boundaries.
     a_pf = -inner(dot(grad(xi), u_adv), phi) * dx + dot(u_adv, normal) * xi * phi * ds
-    a_rest = (M * inner(grad(g), grad(xi)) * dx + g * eta * dx
-              - sigma_bar * epsilon * inner(grad(phi), grad(eta)) * dx)
+    a_rest = ((M if mobility is None else mobility) * inner(grad(g), grad(xi)) * dx
+              + g * eta * dx - sigma_bar * epsilon * inner(grad(phi), grad(eta)) * dx)
     alpha0 = constant_on(0.0, space_mesh(
         ufl.algorithms.extract_arguments(phi)[0].ufl_function_space()))
-    forms = {"split": (a_pf + apft + a_rest + alpha0 * mass, alpha0),
-             "coupled": (apft + a_rest + alpha0 * mass, alpha0)}
+    time = alpha0 * mass
+    Mw = None
+    if wall_relaxation is not None and angles:
+        wall = sum(-wall_relaxation * phi * eta * ds(mark) for _, mark in angles)
+        time = time + alpha0 * wall
+        Mw = assemble(wall)
+    forms = {"split": (a_pf + apft + a_rest + time, alpha0),
+             "coupled": (apft + a_rest + time, alpha0)}
     return dict(Apf=Mphi, Mpf=(nonzero_part(Mphi), mass), Lpft=Lpft,
                 a_pf_full=forms["split" if advection else "coupled"], a_pf_forms=forms,
-                Apf_alpha=np.full(1, np.nan))
+                Apf_alpha=np.full(1, np.nan), Mw=Mw)
+
+
+def degenerate_mobility(M, phi_s, degeneracy, floor):
+    """The mobility M ((1 - phi*^2)_+^p + floor) of the phase phi* (a UFL expression: the
+    phase field extrapolated to the new step), p = degeneracy: zero in the bulk phases
+    (also where phi* overshoots +-1), M (1 + floor) at the interface's centre."""
+    return M * (ufl.max_value(1. - phi_s**2, 0.)**degeneracy + floor)
+
+
+def wall_relaxation_coefficient(wall_friction, epsilon):
+    """1/Gamma of the walls' relaxation condition for a contact line of friction zeta (per
+    length, a viscosity): its dissipation (1/Gamma) int (dphi/dt)^2 ds, for the interface's
+    tanh profile carried along the wall at speed V, is zeta V^2 with 1/Gamma = 3 eps
+    zeta/(2 sqrt 2) (the profile's int phi'^2 = 2 sqrt 2/(3 eps), the contact angle's
+    stretching of the profile along the wall left out)."""
+    return 3. * epsilon * wall_friction / (2. * math.sqrt(2.))
 
 
 def assemble_phase_field_system(alpha0, Apf, a_pf_full, Apf_alpha, Mpf,

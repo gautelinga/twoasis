@@ -98,10 +98,18 @@ DEFAULTS = dict(
     inner_tolerance=1e-1,       # the iterative method's inner solves: relative tolerance
     inner="krylov",
     petsc_options={},
+    coupling="full",            # "p1": the capillary force and the advection's test through
+                                # the P1 interpolant of g and xi (P2 phase field; see below)
+    schur="P",                  # diagnosis with inner="lu": schur_oracle.py
+    schur_d=0.0,
+    spectrum=0,
+    spectrum_file="spectrum.json",
 )
 CHOICES = dict(
     method=("iterative", "direct"),
     inner=("krylov", "lu", "lu_ns", "lu_pf"),
+    coupling=("full", "p1"),
+    schur=("P", "shenyang", "shenyang_hf", "shenyang_hf2", "tangential", "swap", "swapd"),
 )
 # the outer solver's Krylov parameters (krylov_solver_parameters, feluga.ksp.apply_parameters)
 KRYLOV_KEYS = ("relative_tolerance", "absolute_tolerance", "divergence_limit",
@@ -258,6 +266,13 @@ class CoupledCHNS:
         self.Tm = [assemble(f) for f in self.t_forms]
         self.WC = [_mat(C) for C in self.Cm]
         self.fixed_pf = fixed_dofs(W, bcs['phig']).astype(PETSc.IntType)
+        # coupling "p1": C Pi and Pi^T T, Pi the P1 interpolation on (phi, g) (Pi 1 = 1: the
+        # mass stays exact; C^T = -T stays C'^T = -T'): the force of the part of a P2 g that a P1
+        # pressure cannot absorb, and the advection it would drive, are left out
+        self.Pi = None
+        if cfg["coupling"] == "p1":
+            from twoasis.solvers.TPfracStep.schur_oracle import p1_interpolation
+            self.Pi = p1_interpolation(W, _mat(Apf).getSizes())
 
         # The physical pressure's boundary rows: p + phi* g = P (B, see the docstring)
         self.physical = [bc for bc in bcs['p'] if hasattr(bc, 'update_physical')]
@@ -276,6 +291,9 @@ class CoupledCHNS:
             self.Bpg = _mat(self.Bm)
             self.Bpg.diagonalScale(L=self.s_pg)
 
+        if self.Pi is not None and self.physical:
+            raise ValueError("chns_solver coupling 'p1' does not handle the physical pressure's "
+                             "boundary rows yet")
         A = vp.Amats
         rows = []
         for i in range(d):
@@ -355,6 +373,25 @@ class CoupledCHNS:
         if self.inner in ("lu", "lu_pf"):
             self.kpf_apply = _lu(comm, prefix + "pf_lu_", False)
 
+        # the Schur approximation's oracle (schur_oracle.py; LU inner solves only)
+        self.oracle = None
+        if cfg["schur"] != "P" or cfg["spectrum"]:
+            if self.inner != "lu":
+                raise ValueError("chns_solver: schur and spectrum need inner='lu'")
+            from twoasis.solvers.TPfracStep import schur_oracle
+            self.oracle = schur_oracle.Oracle(self, W, phig_s, cfg)
+            if cfg["schur"] in ("swap", "swapd"):
+                self.pc = schur_oracle.LowerCHNSPreconditioner(self)
+                pc.setPythonContext(self.pc)
+                self.kflow = _lu(comm, prefix + "flow_lu_", vp.p_null is not None)
+
+    @staticmethod
+    def _p1(A, X):
+        """A's values replaced by X's, X's pattern within A's (the same cells' dofs)."""
+        from petsc4py import PETSc
+        A.zeroEntries()
+        A.axpy(1.0, X, structure=PETSc.Mat.Structure.SUBSET_NONZERO_PATTERN)
+
     def solve(self, b_tmp, b_pf, x_, b, rho_inv_, alpha, dp_, tstep, reuse_velocity=False,
               reuse_pressure=False, mobility=None, reuse_phase_field=False):
         """Solve the step's system, writing u, p and (phi, g) into x_; dp_ becomes the
@@ -378,6 +415,9 @@ class CoupledCHNS:
             assemble(self.c_forms[i], tensor=self.Cm[i])
             self.WC[i].diagonalScale(L=vp.w[i])  # 1/rho, zero on Dirichlet rows
             assemble(self.t_forms[i], tensor=self.Tm[i])
+            if self.Pi is not None:
+                self._p1(self.WC[i], self.WC[i].matMult(self.Pi))
+                self._p1(_mat(self.Tm[i]), self.Pi.transposeMatMult(_mat(self.Tm[i])))
             _mat(self.Tm[i]).zeroRows(self.fixed_pf, diag=0.0)
 
         if self.method == "direct":
@@ -401,6 +441,17 @@ class CoupledCHNS:
                 self.kns_apply.setOperators(self.Kns_aij)
             if self.inner in ("lu", "lu_pf"):
                 self.kpf_apply.setOperators(_mat(self.Apf))
+            if self.oracle is not None:
+                ora, (_, sigma_bar, epsilon) = self.oracle, mobility
+                if ora.schur in ("shenyang", "shenyang_hf", "shenyang_hf2", "tangential"):
+                    self.Ppc = ora.pc_matrix(alpha[0])
+                    self.kpf_apply.setOperators(self.Ppc)
+                elif ora.schur in ("swap", "swapd"):
+                    self.Sflow = ora.flow_schur(alpha[0], float(sigma_bar), float(epsilon))
+                    self.kflow.setOperators(self.Sflow)
+                if ora.nev and not ora.done_spectrum and ora.schur not in ("swap", "swapd"):
+                    ora.spectrum(tstep, 1.0 / alpha[0])
+                    ora.done_spectrum = True
             self.pc.its = [0, 0]
 
         momentum_rhs(b, b_tmp, self.bcs, uc)

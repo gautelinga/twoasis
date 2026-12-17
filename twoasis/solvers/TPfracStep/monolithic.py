@@ -70,6 +70,8 @@ The system is solved by chns_solver's method:
   and "lu_pf" only the flow's or only the phase field's.
 """
 
+import numpy as np
+
 from twoasis.backend import (
     as_backend_type, assemble, dx, fixed_dofs, ksp, split, TestFunction, TestFunctions,
     TrialFunction, TrialFunctions)
@@ -99,7 +101,9 @@ DEFAULTS = dict(
     inner="krylov",
     petsc_options={},
     coupling="full",            # "p1": the capillary force and the advection's test through
-                                # the P1 interpolant of g and xi (P2 phase field; see below)
+                                # the P1 interpolant of g and xi (P2 phase field; see below);
+                                # "bulk": the same in the bulk only, Pi = I - D (I - Pi_1)
+    bulk_ramp=[0.8, 0.9],       # "bulk": D = 0 for |phi*| below the first, 1 above the second
     schur="P",                  # diagnosis with inner="lu": schur_oracle.py
     schur_d=0.0,
     spectrum=0,
@@ -108,7 +112,7 @@ DEFAULTS = dict(
 CHOICES = dict(
     method=("iterative", "direct"),
     inner=("krylov", "lu", "lu_ns", "lu_pf"),
-    coupling=("full", "p1"),
+    coupling=("full", "p1", "bulk"),
     schur=("P", "shenyang", "shenyang_hf", "shenyang_hf2", "tangential", "swap", "swapd"),
 )
 # the outer solver's Krylov parameters (krylov_solver_parameters, feluga.ksp.apply_parameters)
@@ -269,10 +273,22 @@ class CoupledCHNS:
         # coupling "p1": C Pi and Pi^T T, Pi the P1 interpolation on (phi, g) (Pi 1 = 1: the
         # mass stays exact; C^T = -T stays C'^T = -T'): the force of the part of a P2 g that a P1
         # pressure cannot absorb, and the advection it would drive, are left out
-        self.Pi = None
-        if cfg["coupling"] == "p1":
-            from twoasis.solvers.TPfracStep.schur_oracle import p1_interpolation
+        # coupling "bulk": Pi = I - D (I - Pi_1), D = smoothstep(|phi*|) at the edge dofs (the only
+        # rows of I - Pi_1), rebuilt each step: P1 in the bulk, where the bad modes are and the
+        # mobility is cut; the full P2 coupling on the interface, where the capillary force sits.
+        # Pi 1 = 1 for any D: mass exact, the pairing kept
+        self.Pi = self.E = None
+        if cfg["coupling"] in ("p1", "bulk"):
+            from twoasis.solvers.TPfracStep.schur_oracle import edge_phi, p1_interpolation
             self.Pi = p1_interpolation(W, _mat(Apf).getSizes())
+        if cfg["coupling"] == "bulk":
+            self.E = self.Pi
+            self.E.scale(-1.0)
+            self.E.shift(1.0)                       # I - Pi_1
+            self.Pi = None
+            self.S_edge = edge_phi(W, _mat(Apf).getSizes())
+            self.phig_s, self.ramp = phig_s, [float(x) for x in cfg["bulk_ramp"]]
+            self.dvec = self.E.createVecLeft()
 
         # The physical pressure's boundary rows: p + phi* g = P (B, see the docstring)
         self.physical = [bc for bc in bcs['p'] if hasattr(bc, 'update_physical')]
@@ -291,8 +307,8 @@ class CoupledCHNS:
             self.Bpg = _mat(self.Bm)
             self.Bpg.diagonalScale(L=self.s_pg)
 
-        if self.Pi is not None and self.physical:
-            raise ValueError("chns_solver coupling 'p1' does not handle the physical pressure's "
+        if (self.Pi is not None or self.E is not None) and self.physical:
+            raise ValueError("chns_solver coupling 'p1'/'bulk' does not handle the physical pressure's "
                              "boundary rows yet")
         A = vp.Amats
         rows = []
@@ -394,6 +410,19 @@ class CoupledCHNS:
         A.axpy(1.0, X, structure=PETSc.Mat.Structure.SUBSET_NONZERO_PATTERN)
         X.destroy()
 
+    def bulk_pi(self):
+        """coupling "bulk": Pi = I - D (I - Pi_1) for this step's phi*, D = smoothstep(|phi*|)."""
+        from twoasis.solvers.TPfracStep.schur_oracle import smoothstep
+        self.S_edge.mult(_vec(self.phig_s.vector()), self.dvec)
+        a = self.dvec.getArray()
+        a[:] = smoothstep(np.abs(a), *self.ramp)
+        if self.Pi is not None:
+            self.Pi.destroy()
+        self.Pi = self.E.copy()
+        self.Pi.diagonalScale(L=self.dvec)
+        self.Pi.scale(-1.0)
+        self.Pi.shift(1.0)
+
     def solve(self, b_tmp, b_pf, x_, b, rho_inv_, alpha, dp_, tstep, reuse_velocity=False,
               reuse_pressure=False, mobility=None, reuse_phase_field=False):
         """Solve the step's system, writing u, p and (phi, g) into x_; dp_ becomes the
@@ -413,6 +442,8 @@ class CoupledCHNS:
             self.Bpg.diagonalScale(L=self.s_pg)
             for bc in self.physical:
                 bc.boundary_value.vector()[:] = bc.physical
+        if self.E is not None:
+            self.bulk_pi()
         for i in range(len(uc)):
             assemble(self.c_forms[i], tensor=self.Cm[i])
             self.WC[i].diagonalScale(L=vp.w[i])  # 1/rho, zero on Dirichlet rows

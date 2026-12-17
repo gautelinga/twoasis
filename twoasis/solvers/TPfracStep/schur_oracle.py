@@ -70,6 +70,32 @@ def p1_interpolation(W, sizes):
     return Pi
 
 
+def edge_phi(W, sizes):
+    """S on the mixed P2 space W of (phi, g): (S x)_e = x's phi at the edge of dof e, for the
+    edge dofs of both subspaces (zero rows at the vertices), so that S phig* gives phi* where
+    I - Pi_1 has its rows. A PETSc AIJ matrix with the layout `sizes`."""
+    from petsc4py import PETSc
+    S = PETSc.Mat().createAIJ(sizes, nnz=1, comm=PETSc.COMM_WORLD)
+    S.setOption(PETSc.Mat.Option.NEW_NONZERO_ALLOCATION_ERR, False)
+    ins = PETSc.InsertMode.INSERT_VALUES
+    if W.mesh().topology().dim() != 2 or W.sub(0).ufl_element().degree() != 2:
+        raise ValueError("edge_phi: P2 on triangles only")
+    dms = [W.sub(i).dofmap() for i in (0, 1)]
+    for c in range(W.mesh().num_cells()):
+        gd = [[dm.local_to_global_index(int(i)) for i in dm.cell_dofs(c)] for dm in dms]
+        for k in range(3, 6):
+            for sub in (0, 1):
+                S.setValue(gd[sub][k], gd[0][k], 1.0, addv=ins)
+    S.assemble()
+    return S
+
+
+def smoothstep(x, a, b):
+    """0 below a, 1 above b, C1 in between (3 t^2 - 2 t^3)."""
+    t = np.clip((x - a) / (b - a), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
 class Oracle:
     """The extra matrices of the candidates and the spectrum, for the CoupledCHNS `o`."""
 

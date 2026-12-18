@@ -46,48 +46,69 @@ def _vec(x):
     return as_backend_type(x).vec()
 
 
-def p1_interpolation(W, sizes):
-    """Pi on the mixed P2 space W of (phi, g): each subspace's field to its P1 interpolant
-    (vertex values kept, an edge's value the mean of its two vertices'), as a P2 field. Pi 1
-    = 1. A PETSc AIJ matrix with the row and column layout `sizes`."""
+def _p2_cells(W):
+    """The P2 (phi, g) space W's local cells as global dof indices, one (cells, dofs) array a
+    subspace, the edges of the reference simplex as local vertex pairs (FIAT's numbering: on
+    a P2 cell the vertex dofs come first, local 0..dim, and edge e's dof is local dim+1+e), and
+    W's owned range of global dofs."""
+    import FIAT
+    mesh = W.mesh()
+    dim = mesh.topology().dim()
+    if dim not in (2, 3) or any(W.sub(i).ufl_element().degree() != 2 for i in (0, 1)):
+        raise ValueError("the P1 interpolation of the coupling: P2 on triangles or tetrahedra only")
+    l2g = W.dofmap().tabulate_local_to_global_dofs()
+    cells = [l2g[np.array([W.sub(i).dofmap().cell_dofs(c) for c in range(mesh.num_cells())],
+                          dtype=np.int64).reshape(mesh.num_cells(), -1)] for i in (0, 1)]
+    edges = np.array([FIAT.ufc_simplex(dim).get_topology()[1][e]
+                      for e in range(dim * (dim + 1) // 2)])
+    return cells, edges, dim, W.dofmap().ownership_range()
+
+
+def _coo(sizes, rows, cols, vals, owned):
+    """An AIJ matrix (layout `sizes`) from entries that repeat across cells with equal values:
+    each rank keeps its owned rows, each entry once, and passes them as its CSR block."""
     from petsc4py import PETSc
-    Pi = PETSc.Mat().createAIJ(sizes, nnz=3, comm=PETSc.COMM_WORLD)
-    Pi.setOption(PETSc.Mat.Option.NEW_NONZERO_ALLOCATION_ERR, False)
-    ins = PETSc.InsertMode.INSERT_VALUES
-    if W.mesh().topology().dim() != 2 or W.sub(0).ufl_element().degree() != 2:
-        raise ValueError("p1_interpolation: P2 on triangles only")
-    for sub in (0, 1):
-        dm = W.sub(sub).dofmap()
-        for c in range(W.mesh().num_cells()):
-            gd = [dm.local_to_global_index(int(i)) for i in dm.cell_dofs(c)]
-            for k in range(3):                          # the vertices
-                Pi.setValue(gd[k], gd[k], 1.0, addv=ins)
-            for k in range(3):                          # edge k, opposite vertex k
-                a, b = [m for m in range(3) if m != k]
-                Pi.setValue(gd[3 + k], gd[a], 0.5, addv=ins)
-                Pi.setValue(gd[3 + k], gd[b], 0.5, addv=ins)
-    Pi.assemble()
-    return Pi
+    lo, hi = owned
+    if sizes[0][0] != hi - lo:
+        raise ValueError("the matrix layout does not follow the space's owned dofs")
+    keep = (rows >= lo) & (rows < hi)
+    rc, k = np.unique(np.stack([rows[keep], cols[keep]]), axis=1, return_index=True)  # row-major
+    indptr = np.searchsorted(rc[0], np.arange(lo, hi + 1)).astype(PETSc.IntType)
+    A = PETSc.Mat().createAIJ(sizes, csr=(indptr, rc[1].astype(PETSc.IntType),
+                                          vals[keep][k].astype(PETSc.ScalarType)),
+                              comm=PETSc.COMM_WORLD)
+    A.assemble()
+    return A
+
+
+def p1_interpolation(W, sizes):
+    """Pi on the mixed P2 space W of (phi, g), triangles or tetrahedra: each subspace's field to
+    its P1 interpolant (vertex values kept, an edge's value the mean of its two vertices'), as
+    a P2 field. Pi 1 = 1. The edge rows carry an explicit zero diagonal (for I - Pi). A PETSc
+    AIJ matrix with the row and column layout `sizes`."""
+    cells, edges, dim, owned = _p2_cells(W)
+    rows, cols, vals = [], [], []
+    for cd in cells:
+        nv = dim + 1
+        for k in range(nv):                                  # the vertices
+            rows.append(cd[:, k]); cols.append(cd[:, k]); vals.append(np.ones(len(cd)))
+        for e, (a, b) in enumerate(edges):                   # edge e between vertices a and b
+            r = cd[:, nv + e]
+            for c, v in ((cd[:, a], 0.5), (cd[:, b], 0.5), (r, 0.0)):
+                rows.append(r); cols.append(c); vals.append(np.full(len(cd), v))
+    return _coo(sizes, np.concatenate(rows), np.concatenate(cols), np.concatenate(vals), owned)
 
 
 def edge_phi(W, sizes):
-    """S on the mixed P2 space W of (phi, g): (S x)_e = x's phi at the edge of dof e, for the
-    edge dofs of both subspaces (zero rows at the vertices), so that S phig* gives phi* where
-    I - Pi_1 has its rows. A PETSc AIJ matrix with the layout `sizes`."""
-    from petsc4py import PETSc
-    S = PETSc.Mat().createAIJ(sizes, nnz=1, comm=PETSc.COMM_WORLD)
-    S.setOption(PETSc.Mat.Option.NEW_NONZERO_ALLOCATION_ERR, False)
-    ins = PETSc.InsertMode.INSERT_VALUES
-    if W.mesh().topology().dim() != 2 or W.sub(0).ufl_element().degree() != 2:
-        raise ValueError("edge_phi: P2 on triangles only")
-    dms = [W.sub(i).dofmap() for i in (0, 1)]
-    for c in range(W.mesh().num_cells()):
-        gd = [[dm.local_to_global_index(int(i)) for i in dm.cell_dofs(c)] for dm in dms]
-        for k in range(3, 6):
-            for sub in (0, 1):
-                S.setValue(gd[sub][k], gd[0][k], 1.0, addv=ins)
-    S.assemble()
-    return S
+    """S on the mixed P2 space W of (phi, g), triangles or tetrahedra: (S x)_e = x's phi at the
+    edge of dof e, for the edge dofs of both subspaces (zero rows at the vertices), so that S
+    phig* gives phi* where I - Pi_1 has its rows. A PETSc AIJ matrix with the layout `sizes`."""
+    cells, edges, dim, owned = _p2_cells(W)
+    nv = dim + 1
+    phi_edges = cells[0][:, nv:nv + len(edges)].ravel()
+    rows = np.concatenate([cd[:, nv:nv + len(edges)].ravel() for cd in cells])
+    cols = np.concatenate([phi_edges, phi_edges])
+    return _coo(sizes, rows, cols, np.ones(len(rows)), owned)
 
 
 def smoothstep(x, a, b):

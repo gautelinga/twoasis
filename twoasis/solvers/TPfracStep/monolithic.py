@@ -102,7 +102,9 @@ DEFAULTS = dict(
     petsc_options={},
     coupling="full",            # "p1": the capillary force and the advection's test through
                                 # the P1 interpolant of g and xi (P2 phase field; see below);
-                                # "bulk": the same in the bulk only, Pi = I - D (I - Pi_1)
+                                # "bulk": the same in the bulk only, Pi = I - D (I - Pi_1);
+                                # both: a P2 phase field on triangles or tetrahedra, and no
+                                # physical-pressure boundary rows
     bulk_ramp=[0.9, 0.97],      # "bulk": D = 0 for |phi*| below the first, 1 above the second;
                                 # [0.8, 0.9] doubles a moving degenerate-mobility line's O(h^2)
                                 # lag behind "full" (twoasis_runs job 1255)

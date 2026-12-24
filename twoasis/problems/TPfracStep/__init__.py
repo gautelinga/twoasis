@@ -75,6 +75,9 @@ NS_parameters.update(
     # "coupled" needs an inf-sup stable pair, velocity_degree > pressure_degree, and
     # leaves rotational and the passes' settings unused.
     velocity_pressure_solve="passes",
+    # Adaptive time step (solvers/TPfracStep/adapt.py): None (dt fixed) or a dict of
+    # its settings, e.g. dict(tol_x=4e-5, rtol_u=1e-3, atol_u=1e-6, dt_max=25.6)
+    dt_adapt=None,
     backend="auto",      # dolfin, dolfinx, or auto: a restart's checkpoint's, else dolfin
                          # (chosen when twoasis.backend is imported; see its docstring)
     telemetry=False,     # write Stats/telemetry.jsonl: per-step times, Krylov iterations and

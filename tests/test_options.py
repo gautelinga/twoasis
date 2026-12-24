@@ -1,14 +1,17 @@
 """Solver options that the default runs do not use. Each is compared with the
 corresponding default run, so that an option that stops working is noticed."""
+import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from conftest import (BUBBLE, BUBBLE_P1, COLS, MASS_TOL, PORE, QUIET, assert_last_close,
-                      assert_mass_conserved, golden_compare, load_tdata, passes, require_mpi,
-                      run_concurrently, run_twoasis)
+                      assert_mass_conserved, golden_compare, load_tdata, passes,
+                      REPO_ROOT, require_mpi, run_concurrently, run_twoasis)
 from twoasis.common import telemetry
 
 
@@ -311,6 +314,78 @@ def test_coupled_iterations_independent_of_mesh(tmp_path):
     assert len(fine) == 5 and max(fine) <= 1.5 * max(coarse) and max(fine) < 25, its
 
 
+def test_adaptive_dt(tmp_path):
+    """dt_adapt (solvers/TPfracStep/adapt.py): from a small first step the rising bubble's
+    dt grows by at most 2 a step, the measured errors stay near their tolerance once it
+    has, the last step ends at T, and the result stays near the fixed-dt run's."""
+    fixed, adaptive = tmp_path / "fixed", tmp_path / "adaptive"
+    common = dict(QUIET, problem="Bubble2D", res=1 / 32, T=0.02, telemetry=True)
+    fixed.mkdir()
+    run_twoasis(fixed, dt=0.001, **common)
+    adaptive.mkdir()
+    run_twoasis(adaptive, dt=0.0002,
+                dt_adapt='{"tol_x": 1e-3, "rtol_u": 1e-2, "atol_u": 1e-4, "dt_max": 0.004}',
+                **common)
+    records = telemetry.read(str(adaptive / "results" / "data" / "1" / "Stats" /
+                                 "telemetry.jsonl"))
+    dts = np.array([r["dt"] for r in records])
+    assert dts[0] == pytest.approx(0.0002) and dts.max() > 5 * dts[0]
+    assert np.all(dts[1:] / dts[:-1] <= 2 + 1e-12)
+    assert records[-1]["t"] == pytest.approx(0.02, abs=1e-12)
+    assert all(r["retries"] == 0 for r in records)
+    e = [r["e"] for r in records[5:] if r["e"] is not None]
+    assert max(e) < 2.0
+    td, td_ref = load_tdata(adaptive), load_tdata(fixed)
+    assert td[-1, COLS["t"]] == pytest.approx(td_ref[-1, COLS["t"]])
+    for name, rtol in (("u0m", 5e-2), ("E_int", 1e-3), ("y_cm", 1e-3)):
+        assert td[-1, COLS[name]] == pytest.approx(td_ref[-1, COLS[name]], rel=rtol), name
+
+
+RETRY = """
+import sys
+from twoasis.run_twoasis import main
+from twoasis.solvers.TPfracStep import adapt
+check, calls = adapt.Controller.check_finite, []
+
+def fail_once(self, x_, keys):
+    calls.append(1)
+    if len(calls) == 3:
+        raise adapt.StepFailed("forced")
+    check(self, x_, keys)
+
+adapt.Controller.check_finite = fail_once
+main()
+"""
+
+
+def test_adaptive_dt_retry(tmp_path):
+    """dt_adapt: a step that fails is redone from the same levels at a quarter of its dt, and
+    leaves one row in the statistics, the redone step's; the run ends at T."""
+    params = dict(QUIET, problem="Bubble2D", res=1 / 16, dt=0.001, T=0.004, telemetry=True,
+                  dt_adapt='{"tol_x": 1e-3, "atol_u": 1e-2}', folder="results")
+    (tmp_path / "retry.py").write_text(RETRY)
+    subprocess.run([sys.executable, "retry.py", "TPfracStep"]
+                   + ["{}={}".format(k, v) for k, v in params.items()],
+                   cwd=str(tmp_path), check=True, timeout=300,
+                   env=dict(os.environ, OMP_NUM_THREADS="1", PYTHONPATH=str(REPO_ROOT)
+                            + os.pathsep + os.environ.get("PYTHONPATH", "")))
+    stats = tmp_path / "results" / "data" / "1" / "Stats"
+    records = telemetry.read(str(stats / "telemetry.jsonl"))
+    assert [r["retries"] for r in records] == [0, 0, 1] + [0] * (len(records) - 3)
+    assert records[2]["dt"] == pytest.approx(0.00025)
+    assert records[-1]["t"] == pytest.approx(0.004, abs=1e-12)
+    for name in ("divergence.dat", "tdata.dat"):
+        rows = np.loadtxt(str(stats / name))
+        assert list(rows[:, 0]) == list(range(1, len(records) + 1)), name
+
+
+def test_adaptive_dt_needs_bdf(tmp_path):
+    """dt_adapt with a solver of fixed dt is refused before the run starts."""
+    with pytest.raises(AssertionError, match="fixed dt"):
+        run_twoasis(tmp_path, **dict(QUIET, problem="Bubble2D", res=1 / 16, solver="IPCS",
+                                     dt_adapt='{"tol_x": 1e-3}'))
+
+
 class FakeKSP:
     """What the phase-field preconditioner's reuse functions use of a petsc4py KSP."""
 
@@ -394,3 +469,26 @@ def test_extrapolated_initial_guess(tmp_path):
         f = checkpoint_fields(wds[k])
         err[k] = max(np.linalg.norm(f[n] - ref[n]) / np.linalg.norm(ref[n]) for n in f)
     assert err["previous"] < 1e-4 and err["extrapolated"] < err["previous"] / 2, err
+
+
+def test_adaptive_dt_ramp():
+    """dt_adapt's step ratio: within [1/ramp, ramp] while the measure fast_cut_on names is
+    <= fast_cut, cut by up to shrink above it, unchanged within the deadband; the last two
+    steps before T equal. By default only e_phi cuts fast."""
+    from twoasis.solvers.TPfracStep.adapt import DEFAULTS, Controller
+    c = Controller.__new__(Controller)      # next_dt needs only the configuration
+    c.cfg = dict(DEFAULTS, dt_min=1e-6, fast_cut_on="e")
+    c.ceiling = None
+    ramp, T = DEFAULTS["ramp"], 1e9
+    assert c.next_dt(1.0, 1e-6, 0.0, T) == pytest.approx(ramp)          # small e: grow gently
+    assert c.next_dt(1.0, 1.5, 0.0, T) == pytest.approx(1 / ramp)       # e above 1: shrink gently
+    assert c.next_dt(1.0, 0.81, 0.0, T) == 1.0                          # f = 1.0: the deadband
+    assert c.next_dt(1.0, 3.0, 0.0, T) == pytest.approx(0.9 / 3 ** 0.5)  # e > fast_cut: cut
+    assert c.next_dt(1.0, 100.0, 0.0, T) == pytest.approx(DEFAULTS["shrink"])
+    assert c.next_dt(1.0, 1e-6, 0.0, 1.5) == pytest.approx(0.75)        # 1.5 left: two of 0.75
+    assert c.next_dt(0.75, 1e-6, 0.75, 1.5) == pytest.approx(0.75)
+    c.cfg["fast_cut_on"] = DEFAULTS["fast_cut_on"]                     # e_phi; e = e_u: gentle
+    c.last = dict(e=3.0, e_phi=0.5, e_u=3.0)
+    assert c.next_dt(1.0, 3.0, 0.0, T) == pytest.approx(1 / ramp)
+    c.last = dict(e=3.0, e_phi=3.0, e_u=0.5)                           # e = e_phi: cut
+    assert c.next_dt(1.0, 3.0, 0.0, T) == pytest.approx(0.9 / 3 ** 0.5)

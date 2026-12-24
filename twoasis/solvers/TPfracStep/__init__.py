@@ -138,7 +138,7 @@ def for_dimension(cfg, dim):
 def krylov_get_solvers(krylov_solvers, q_, mesh, bcs, velocity_krylov_solver,
                        velocity_update_solver, pressure_krylov_solver,
                        phase_field_krylov_solver, velocity_tolerance_factor, dt, rho, mu,
-                       velocity_degree, **NS_namespace):
+                       velocity_degree, dt_adapt=None, **NS_namespace):
     """Linear solvers for the BDF and IPCS schemes, in the order tentative
     velocity, pressure, phase field, scalar. Scalars are not supported, so the
     scalar solver is None. The velocity update's solvers belong to the
@@ -152,7 +152,9 @@ def krylov_get_solvers(krylov_solvers, q_, mesh, bcs, velocity_krylov_solver,
     the change stays valid, while the early passes, which change the velocity
     most, are solved loosely."""
     dim = geometric_dimension(mesh)
-    u_cfg = for_dimension(velocity_preconditioner(velocity_krylov_solver, dt, rho, mu, mesh,
+    # With an adaptive dt bounded by dt_max, the preconditioner for dt_max (else the first dt)
+    dt_pc = max(dt, (dt_adapt or {}).get("dt_max") or dt)
+    u_cfg = for_dimension(velocity_preconditioner(velocity_krylov_solver, dt_pc, rho, mu, mesh,
                                                   velocity_degree), dim)
     if velocity_tolerance_factor:
         u_cfg = with_initial_residual(dict(u_cfg, relative_tolerance=velocity_tolerance_factor))

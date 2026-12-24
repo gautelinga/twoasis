@@ -120,6 +120,17 @@ def test_boomeramg_takes_the_3d_settings_in_3d():
     assert for_dimension(own, 3)["petsc_options"]["pc_hypre_boomeramg_coarsen_type"] == "PMIS"
 
 
+def test_a_failed_solve_is_retryable():
+    """dt_adapt redoes a step whose solve failed: feluga's SolveFailed, dolfin's own message;
+    another error stops the run."""
+    from feluga.ksp import SolveFailed
+    from twoasis.solvers.TPfracStep.adapt import retryable
+    assert retryable(SolveFailed("timestep 3: the coupled velocity-pressure solve", -9, 12))
+    assert retryable(RuntimeError("Solution failed to converge in 100 iterations"))
+    assert not retryable(RuntimeError("no such file"))
+    assert not retryable(ValueError("did not converge"))
+
+
 def test_boomeramg_on_a_singular_matrix():
     """A pressure without a Dirichlet condition: BoomerAMG with for_singular's settings solves
     a Neumann matrix (a hub joined to 11 leaves) whose coarsest level is one unknown with a

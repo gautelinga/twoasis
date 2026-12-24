@@ -31,22 +31,6 @@ def _mat(A):
     return A if hasattr(A, "createVecLeft") else as_backend_type(A).mat()
 
 
-def nonzero_part(A):
-    """A PETSc Mat of A's layout holding only A's nonzero entries: for products with a
-    matrix stored on a larger pattern than its values need (one block of a mixed
-    space's matrix, say). Its products equal A's."""
-    import numpy as np
-    from petsc4py import PETSc
-    M = _mat(A)
-    indptr, cols, vals = M.getValuesCSR()
-    keep = vals != 0
-    rows = np.repeat(np.arange(len(indptr) - 1), np.diff(indptr))
-    kept = np.zeros(len(indptr), dtype=indptr.dtype)
-    kept[1:] = np.cumsum(np.bincount(rows[keep], minlength=len(indptr) - 1))
-    return PETSc.Mat().createAIJ(M.getSizes(), csr=(kept, cols[keep], vals[keep]),
-                                 comm=M.getComm())
-
-
 def mult(A, x, slot="mult"):
     """A x, in a PETSc Vec kept with A under `slot`: the next product with A in that slot
     overwrites it."""
@@ -312,7 +296,7 @@ def phi_g(q_):
     """phi*g at the dofs of the pressure space (an array of this process's
     values). The capillary force being -phi*grad(g), the solver's pressure p is
     the physical pressure minus phi*g. phi and g are each interpolated onto the
-    pressure space (femtools.fast_interpolation, a transfer matrix built once),
+    pressure space (feluga.fast_interpolation, a transfer matrix built once),
     so phi*g is exact at its nodes."""
     from twoasis.common import dual
     Q = function_space(q_['p'])

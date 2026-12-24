@@ -262,7 +262,6 @@ def copy_run(tmp_path_factory, name, run):
 def lattice_meshes(tmp_path_factory):
     """Folder with the SimplePore2D mesh for PORE, made by meshes/lattice_mesh.py."""
     pytest.importorskip("gmsh")
-    pytest.importorskip("meshio")
 
     def make(wd):
         (wd / "meshes").mkdir()

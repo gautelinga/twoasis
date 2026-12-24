@@ -63,7 +63,8 @@ def test_dolfinx_run_imports_no_legacy_fenics(tmp_path):
             "checkpoint=1000000", "telemetry=true"]
     args += ["{}={}".format(k, v) for k, v in BUBBLE.items()
              if k not in ("folder", "checkpoint", "stat_interval")]
-    env = dict(os.environ, OMP_NUM_THREADS="1", PYTHONPATH=str(REPO_ROOT))
+    env = dict(os.environ, OMP_NUM_THREADS="1",
+               PYTHONPATH=str(REPO_ROOT) + os.pathsep + os.environ.get("PYTHONPATH", ""))
     env.pop("TWOASIS_BACKEND", None)
     proc = subprocess.run([sys.executable, str(REPO_ROOT / "tests" / "nodolfin_run.py")] + args,
                           cwd=tmp_path, env=env, capture_output=True, text=True, timeout=600)

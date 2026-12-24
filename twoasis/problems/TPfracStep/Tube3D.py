@@ -13,7 +13,8 @@ from twoasis.backend import DirichletBC, Expression, extent, hmax, SubDomain
 from twoasis.common.utilities import set_subfunction
 from twoasis.problems import info_red
 from twoasis.problems.TPfracStep.shared import (
-    load_mesh, PeriodicBox, standard_stats, start_timestamps, write_tdata, write_timestamp)
+    load_mesh, PeriodicBox, plug_position, standard_stats, start_timestamps, wall_energy,
+    write_tdata, write_timestamp)
 
 
 class Walls(SubDomain):
@@ -105,13 +106,18 @@ def pre_solve_hook(**NS_namespace):
 
 
 def temporal_hook(q_, tstep, t, u_, p_, phi_, rho_, sigma, epsilon, volume, statsfolder,
-                  timestampsfolder, stat_interval, timestamps_interval, uv, mesh, **NS_namespace):
-    """Write to Stats/tdata.dat: tstep, t, u0m, u1m, u2m, phim and the energies per
-    volume (kinetic, interface gradient and double-well parts); and u, p and phi
-    to Timestamps/ every timestamps_interval steps."""
+                  timestampsfolder, stat_interval, timestamps_interval, uv, mesh, ds, z0, z1,
+                  angles, **NS_namespace):
+    """Write to Stats/tdata.dat: tstep, t, u0m, u1m, u2m, phim, the energies per volume
+    (kinetic, interface gradient and double-well parts), the bubble's position (z_c, z_w,
+    L_w: plug_position) and the walls' energy per volume (E_wall: wall_energy of the contact
+    angles the solver applies, none without one); and u, p and phi to Timestamps/ every
+    timestamps_interval steps."""
     info_red("tstep = {}".format(tstep))
     if tstep % stat_interval == 0:
         write_tdata(statsfolder, tstep, t,
-                    standard_stats(q_, u_, phi_, rho_, sigma, epsilon, volume, mesh))
+                    standard_stats(q_, u_, phi_, rho_, sigma, epsilon, volume, mesh)
+                    + plug_position(q_, mesh, ds, z0, z1, axis=2)
+                    + ([wall_energy(phi_, sigma, angles, ds) / volume] if angles else []))
     if tstep % timestamps_interval == 0:
         write_timestamp(tstep, t, mesh, uv, q_, p_, timestampsfolder)

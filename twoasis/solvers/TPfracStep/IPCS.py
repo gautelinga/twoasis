@@ -34,8 +34,10 @@ def setup(u_components, u, v, p, q, bcs,
           angles, ds, normal, rotational,
           velocity_update_solver, assemble_matrix, homogenize,
           GradFunction, PhiGradRHS, DivRHS, TPsource, krylov_solvers, skew_convection,
-          **NS_namespace):
+          mobility_degeneracy=0, wall_friction=0.0, **NS_namespace):
     """Preassemble matrices."""
+    if mobility_degeneracy or wall_friction:
+        raise ValueError("mobility_degeneracy and wall_friction need solver='BDF'")
     sigma_bar = sigma * 3./(2*math.sqrt(2))
 
     rho_ = Function(V)

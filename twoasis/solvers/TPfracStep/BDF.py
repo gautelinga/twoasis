@@ -25,7 +25,8 @@ from twoasis.solvers.TPfracStep import (
     projection_solver,
     krylov_solver_parameters, rebuild_step, rotational_fields,
     rotational_pressure_update as pressure_update, set_mixed_fields, velocity_matrices,
-    convection_form)
+    convection_form, degenerate_mobility, wall_relaxation_coefficient)
+from twoasis.solvers.TPfracStep import bulk as _bulk
 from twoasis.solvers.TPfracStep import coupled as _coupled
 from twoasis.solvers.TPfracStep import monolithic as _monolithic
 from twoasis.solvers.TPfracStep import switch as _switch
@@ -64,7 +65,8 @@ def setup(u_components, u, v, p, q, bcs, #dt,
           GradFunction, PhiGradRHS, DivRHS, TPsource, krylov_solvers, b,
           velocity_pressure_solve, coupled_krylov_solver, skew_convection, chns_solve,
           chns_solver, VV, dt, NS_parameters, phase_field_krylov_solver, pf_sol=None,
-          dt_split_max=None, **NS_namespace):
+          dt_split_max=None, mobility_degeneracy=0, mobility_floor=1e-3, wall_friction=0.0,
+          phase_refine=0, **NS_namespace):
     """Preassemble matrices."""
     sigma_bar = sigma * 3./(2*math.sqrt(2))
 
@@ -93,15 +95,29 @@ def setup(u_components, u, v, p, q, bcs, #dt,
     #rho_ * u_1 - M * drho_ * grad(g_)
     a_conv = convection_form(u_adv, u, v, skew_convection)
 
+    # phi* (and g*): the phase field extrapolated to the new time level, for the coupled
+    # step, a degenerate mobility and the coupling's projection
+    chns_cfg = _monolithic.settings(chns_solver)
+    projected = chns_cfg["coupling"] in _bulk.COUPLINGS
+    phig_s = None
+    if chns_solve != "split" or mobility_degeneracy or projected:
+        phig_s = Function(VV['phig'])
+    mobility = relax = None
+    if mobility_degeneracy:
+        mobility = degenerate_mobility(M, phig_s[0], mobility_degeneracy, mobility_floor)
+        info_blue("Degenerate mobility: M ((1 - phi*^2)_+^{} + {})".format(
+            mobility_degeneracy, mobility_floor))
+    if wall_friction:
+        relax = Constant(wall_relaxation_coefficient(wall_friction, epsilon))
+        info_blue("Wall relaxation: friction {}, 1/Gamma {:.4g}".format(
+            wall_friction, float(relax)))
+
     # Phase-field matrices and forms. phase_field_assemble adds the time-derivative
     # term alpha[0] times phi's mass matrix to the constant part whenever alpha[0]
     # changes: on the first step, and when switching from BDF1 to BDF2.
     pf = phase_field_system(phi, xi, g, eta, phi_1, u_adv, normal, M, sigma, sigma_bar,
-                            epsilon, angles, ds)
-
-    # phi* (and g*): the phase field extrapolated to the new time level, for the coupled
-    # step
-    phig_s = Function(VV['phig']) if chns_solve in ("coupled", "auto") else None
+                            epsilon, angles, ds, mobility=mobility,
+                            wall_relaxation=relax)
 
     # Allocate a dictionary of Functions for holding and computing pressure gradients
     gradp = {ui: GradFunction(p_, V, i=i, name='dpd' + ('x', 'y', 'z')[i],
@@ -110,7 +126,21 @@ def setup(u_components, u, v, p, q, bcs, #dt,
                                                        krylov_solvers))
              for i, ui in enumerate(u_components)}
 
-    phigradg = {ui: PhiGradRHS(q_['phig'], V, i)
+    # The coupling's projection (bulk.py): the split step's force takes phig_pi's g, and its
+    # advection, assembled alone in Apf_adv, the projected test function
+    projection = phig_pi = Apf_adv = None
+    if projected:
+        if phase_refine:
+            raise ValueError("chns_solver coupling {!r} has no dual mesh: phase_refine=0".format(
+                chns_cfg["coupling"]))
+        projection = _bulk.BulkProjection(chns_cfg["coupling"], VV['phig'], pf['Apf'], phig_s,
+                                          chns_cfg["bulk_ramp"], bcs['p'])
+        if chns_solve != "coupled":
+            info_blue("Split step: capillary coupling '{}'".format(chns_cfg["coupling"]))
+            phig_pi = Function(VV['phig'])
+            Apf_adv = assemble(pf['a_pf_adv'])
+
+    phigradg = {ui: PhiGradRHS(q_['phig'], V, i, phig_g=phig_pi)
                 for i, ui in enumerate(u_components)}
 
     # Decide whether the first step of this run is first order (BDF1).
@@ -178,7 +208,7 @@ def setup(u_components, u, v, p, q, bcs, #dt,
     chns = chns_switch = None
     pf_sols = [pf_sol]      # the split step's phase-field solver, then the coupled step's
     if chns_solve in ("coupled", "auto"):
-        if chns_solve == "auto" and _monolithic.settings(chns_solver)["method"] == "iterative":
+        if chns_solve == "auto" and chns_cfg["method"] == "iterative":
             # the coupled step's Schur block sets its solver's tolerances to the inner
             # ones: the split step's phase-field solve keeps its own
             pf_sols.append(phase_field_solver(
@@ -188,7 +218,7 @@ def setup(u_components, u, v, p, q, bcs, #dt,
             coupled, d['Apf'], V, VV['phig'], phig_s, normal, ds, bcs, chns_solver,
             pf_sol=pf_sols[-1],
             parameters=krylov_solver_parameters("chns_solver", chns_solver, krylov_solvers),
-            Q=Q)
+            Q=Q, projection=projection)
     if chns_solve == "auto":
         def on_switch(mode):
             NS_parameters["chns_mode"] = mode
@@ -198,7 +228,8 @@ def setup(u_components, u, v, p, q, bcs, #dt,
                                      NS_parameters.get("chns_mode"), on_switch=on_switch)
         NS_parameters["chns_mode"] = chns_switch.mode
         info_blue("chns_solve='auto': starting with the {} step".format(chns_switch.mode))
-    d.update(coupled=coupled, chns=chns, chns_switch=chns_switch, phig_s=phig_s)
+    d.update(coupled=coupled, chns=chns, chns_switch=chns_switch, phig_s=phig_s,
+             projection=projection, phig_pi=phig_pi, Apf_adv=Apf_adv)
     return d
 
 
@@ -236,7 +267,7 @@ def assemble_first_inner_iter(A, Ai, a_conv, a_conv_visc, dt, Md, scalar_compone
                               rho_, mu_, rho_inv_, phi_V, q_, acc, gradp_avg, bgp0,
                               Fv, matched_mu, matched_properties, phigradg,
                               Ap, a_p, p_null, constant_poisson_coefficient, chns,
-                              chns_switch=None, **NS_namespace):
+                              chns_switch=None, projection=None, phig_pi=None, **NS_namespace):
     """Called on the first inner iteration of each timestep.
 
     Assembles everything that stays fixed during the inner iterations: the
@@ -257,6 +288,9 @@ def assemble_first_inner_iter(A, Ai, a_conv, a_conv_visc, dt, Md, scalar_compone
     if gradp_is_uniform:
         gradp_vals = gradp_avg.values()
         b_gp = mult(Md, rho_inv_.vector(), "b_gp")  # equals assemble(v*rho_inv_*dx)
+
+    if projection is not None and not coupled_step(chns, chns_switch):
+        projection.apply(q_['phig'].vector(), phig_pi.vector())     # the capillary force's g
 
     for i, ui in enumerate(u_components):
         # zero out rhs
@@ -363,7 +397,8 @@ def phase_field_solve(chns, x_, x_1, x_2, beta, bcs, Apf, Apf_alpha, b, phig_s, 
 def phase_field_assemble(t, tstep, dt, Apf, Mpf, Lpft, a_pf_full, a_pf_coupled, Apf_alpha,
                          b, x_1, x_2, u_adv, u_components, alpha,
                          beta, bdf_order, bdf1_tstep, fpf, bpf, NS_parameters, phig_s,
-                         chns=None, chns_switch=None, **NS_namespace):
+                         chns=None, chns_switch=None, Mw=None, projection=None, a_pf_adv=None,
+                         Apf_adv=None, **NS_namespace):
     """Assemble phase field equation: with the advection for a split step, without it for a
     coupled one, which has it in a block of its own (monolithic.py)."""
     coupled_now = coupled_step(chns, chns_switch)
@@ -404,9 +439,16 @@ def phase_field_assemble(t, tstep, dt, Apf, Mpf, Lpft, a_pf_full, a_pf_coupled, 
     t1 = Timer("Phase field assemble")
     assemble_phase_field_system(alpha[0], Apf, a_pf_coupled if coupled_now else a_pf_full,
                                 Apf_alpha, Mpf, Lpft, b['phig'], bpf, fpf, t)
+    if projection is not None and not coupled_now:
+        projection.update()
+        assemble(a_pf_adv, tensor=Apf_adv)
+        projection.project_test(Apf, Apf_adv)
 
     # Add mass
     axpy(b['phig'], -alpha[1], mult(Mpf[0], x_1['phig']))
     axpy(b['phig'], -alpha[2], mult(Mpf[0], x_2['phig']))
+    if Mw is not None:      # the walls' relaxation: its time derivative's earlier levels
+        axpy(b['phig'], -alpha[1], mult(Mw, x_1['phig'], slot="mult_w"))
+        axpy(b['phig'], -alpha[2], mult(Mw, x_2['phig'], slot="mult_w"))
 
     t1.stop()

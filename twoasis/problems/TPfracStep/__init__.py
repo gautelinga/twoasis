@@ -110,6 +110,13 @@ NS_parameters.update(
                          # twoasis/common/dual.py
 
     M=0.001,
+    mobility_degeneracy=0,   # p: the mobility M*((1 - phi*^2)_+^p + mobility_floor), phi* the phase
+                             # field extrapolated to the new step (BDF solver); 0: constant M
+    mobility_floor=1e-3,     # the degenerate mobility's floor, relative to M (p > 0 only)
+    wall_friction=0.0,       # zeta: the contact line's friction per length (a viscosity) on the walls
+                             # with a contact angle, by wall relaxation, Dphi/Dt = -Gamma L(phi), with
+                             # 1/Gamma = 3 eps zeta/(2 sqrt 2) (BDF solver; no-slip walls). 0: the
+                             # static condition (Gamma infinite)
     epsilon=0.04,
     sigma=1.0,
     theta=None,          # contact angle on the boundaries marked 1 (none if None),

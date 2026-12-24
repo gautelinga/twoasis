@@ -644,6 +644,34 @@ def test_check_chns_options():
             check(*args)
 
 
+def test_chns_coupling():
+    """A degenerate mobility on a P2 (phi, g) over a P1 pressure gets the bulk coupling: the
+    default, "p1" kept, "full" only as a reference run (reference_full); refused for other
+    degrees above the pressure's and on the dual mesh. A constant mobility, or a g no richer
+    than the pressure, keeps chns_solver as it is."""
+    from twoasis.solvers.TPfracStep import chns_coupling as cc
+    sol = dict(relative_tolerance=1e-8)
+    assert cc(sol, 0, 2, 2, 1) is sol
+    assert cc(dict(coupling="full"), 0, 2, 2, 1) == dict(coupling="full")
+    assert cc(sol, 2, 2, 2, 1) == dict(sol, coupling="bulk")
+    assert sol == dict(relative_tolerance=1e-8)
+    for c in ("bulk", "p1"):
+        assert cc(dict(coupling=c), 1, 2, 2, 1) == dict(coupling=c)
+    ref = dict(coupling="full", reference_full=True)
+    assert cc(ref, 2, 2, 2, 1) is ref
+    assert cc(sol, 2, 1, 1, 1) is sol          # P1 g: "full" is the P1 coupling
+    assert cc(sol, 2, 2, 2, 2) is sol        # P2 pressure: nothing to project
+    for args, message in (((dict(coupling="full"), 2, 2, 2, 1), "reference_full"),
+                          ((dict(reference_full=True), 0, 2, 2, 1), "degenerate"),
+                          ((dict(coupling="bulk", reference_full=True), 2, 2, 2, 1),
+                           "coupling 'full'"),
+                          ((sol, 2, 2, 2, 1, 1), "dual mesh"),
+                          ((sol, 2, 3, 3, 1), "P2 phase field"),
+                          ((sol, 2, 1, 2, 1), "P2 phase field")):
+        with pytest.raises(ValueError, match=message):
+            cc(*args)
+
+
 @pytest.mark.parametrize("method", ["direct", "iterative"])
 def test_chns_auto(tmp_path, method):
     """chns_solve="auto" on the rising bubble, dt_adapt from a small first step: split

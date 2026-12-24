@@ -79,6 +79,7 @@ from twoasis.common import telemetry
 from twoasis.common.utilities import _mat, _vec
 from twoasis.problems import info_red
 from twoasis.solvers.TPfracStep import INITIAL_RESIDUAL, prepare_phase_field_preconditioner
+from twoasis.solvers.TPfracStep.bulk import COUPLINGS
 from twoasis.solvers.TPfracStep.coupled import (
     finish_solve, from_nest, momentum_rhs, to_nest)
 
@@ -94,10 +95,20 @@ DEFAULTS = dict(
     inner_tolerance=1e-1,       # the iterative method's inner solves: relative tolerance
     inner="krylov",
     petsc_options={},
+    coupling="full",            # the capillary coupling (bulk.py): "full"; "p1", through g's and
+                                # xi's P1 interpolants; or "bulk", that in the bulk only. The last
+                                # two need a P2 phase field on triangles or tetrahedra, no
+                                # physical-pressure boundary rows, and the dolfin backend
+    bulk_ramp=[0.9, 0.97],      # "bulk": D = 0 for |phi*| below the first, 1 above the second;
+                                # [0.8, 0.9] doubles the O(h^2) lag behind "full" of a moving
+                                # contact line with a degenerate mobility
+    reference_full=False,       # "full" with a degenerate mobility, a reference run: refused
+                                # without it (chns_coupling, solvers/TPfracStep/__init__.py)
 )
 CHOICES = dict(
     method=("iterative", "direct"),
     inner=("krylov", "lu", "lu_ns", "lu_pf"),
+    coupling=("full",) + COUPLINGS,
 )
 # the outer solver's Krylov parameters (krylov_solver_parameters, feluga.ksp.apply_parameters)
 KRYLOV_KEYS = ("relative_tolerance", "absolute_tolerance", "divergence_limit",
@@ -206,11 +217,13 @@ class CoupledCHNS:
     system `vp` (a CoupledVelocityPressure), the (phi, g) matrix Apf and the space
     W of (phi, g); `phig_s` is the Function on W that holds phi* (its g is unused).
     For the iterative method also: `pf_sol`, the phase-field solver (it solves S = P), and
-    `parameters`, the outer FGMRES's Krylov parameters.
+    `parameters`, the outer FGMRES's Krylov parameters. `projection`: the
+    BulkProjection of coupling "p1" or "bulk", with which the force C becomes C Pi and the
+    advection T Pi^T T (None: "full").
     `solve` reassembles the blocks that change with phi* and solves one step."""
 
     def __init__(self, vp, Apf, V, W, phig_s, normal, ds, bcs, cfg,
-                 pf_sol=None, parameters=None, Q=None):
+                 pf_sol=None, parameters=None, Q=None, projection=None):
         from petsc4py import PETSc
         cfg = settings(cfg)
         self.vp, self.Apf, self.bcs = vp, Apf, bcs
@@ -225,8 +238,18 @@ class CoupledCHNS:
                         for i in range(d)]
         self.Cm = [assemble(f) for f in self.c_forms]
         self.Tm = [assemble(f) for f in self.t_forms]
-        self.WC = [_mat(C) for C in self.Cm]
+        self.C, self.T = [_mat(C) for C in self.Cm], [_mat(T) for T in self.Tm]
         self.fixed_pf = fixed_dofs(W, bcs['phig']).astype(PETSc.IntType)
+        # The blocks in the system: C and T, or with a projection their products C Pi and
+        # Pi^T T, whose patterns are fixed
+        self.projection = projection
+        self.WC, self.TPi = self.C, self.T
+        if projection is not None:
+            Pi = projection.Pi
+            self.WC = [C.matMult(Pi) for C in self.C]
+            self.TPi = [Pi.transposeMatMult(T) for T in self.T]
+            for T in self.TPi:
+                T.setOption(PETSc.Mat.Option.KEEP_NONZERO_PATTERN, True)    # zeroRows
 
         # The physical pressure's boundary rows: p + phi* g = P (B, see the docstring)
         self.physical = [bc for bc in bcs['p'] if hasattr(bc, 'update_physical')]
@@ -251,7 +274,7 @@ class CoupledCHNS:
             rows.append([A[i] if j == i else None for j in range(d)]
                         + [vp.WG[i], self.WC[i]])
         rows.append(vp.D + [vp.C, self.Bpg])
-        rows.append([_mat(T) for T in self.Tm] + [None, _mat(Apf)])
+        rows.append(self.TPi + [None, _mat(Apf)])
         self.K = PETSc.Mat().createNest(rows, comm=comm)
         self.K.setUp()
         self.isets = self.K.getNestISs()[0]
@@ -337,11 +360,17 @@ class CoupledCHNS:
             self.Bpg.diagonalScale(L=self.s_pg)
             for bc in self.physical:
                 bc.boundary_value.vector()[:] = bc.physical
+        if self.projection is not None:
+            self.projection.update()
         for i in range(len(uc)):
             assemble(self.c_forms[i], tensor=self.Cm[i])
-            self.WC[i].diagonalScale(L=vp.w[i])  # 1/rho, zero on Dirichlet rows
+            self.C[i].diagonalScale(L=vp.w[i])  # 1/rho, zero on Dirichlet rows
             assemble(self.t_forms[i], tensor=self.Tm[i])
-            _mat(self.Tm[i]).zeroRows(self.fixed_pf, diag=0.0)
+            if self.projection is not None:
+                Pi = self.projection.Pi
+                self.C[i].matMult(Pi, result=self.WC[i])
+                Pi.transposeMatMult(self.T[i], result=self.TPi[i])
+            self.TPi[i].zeroRows(self.fixed_pf, diag=0.0)
 
         if self.method == "direct":
             # petsc4py's convert() without `out` converts in place: the nest would be gone

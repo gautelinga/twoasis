@@ -1,11 +1,8 @@
 import argparse
 import os
 import gmsh
-import meshio
-from meshtools.io import numpy_to_dolfin
-import numpy as np
-import dolfin as df
-#import matplotlib.pyplot as plt
+from feluga.dolfin_layout import write_mesh_arrays
+from meshtools.gmsh_arrays import check_periodic, mesh_arrays
 
 gmsh_code_tube_header = """
 L = {L};
@@ -45,19 +42,20 @@ def parse_args():
     parser.add_argument("-L", type=float, default=4, help="Length")
     parser.add_argument("-R", type=float, default=0.5, help="Radius")
     parser.add_argument("-res", type=float, default=0.1, help="Resolution")
+    parser.add_argument("-seed", type=int, default=0,
+                        help="another mesh of about the same size: made at res*(1 + seed/200), as "
+                             "channel_mesh.py (gmsh's own random seed leaves the mesh as it is)")
+    parser.add_argument("-o", default="tube.h5", help="output file")
     parser.add_argument("--show", action="store_true", help="Show (XDMF)")
     return parser.parse_args()
-
-def xysort(xy):
-    ind = np.lexsort((xy[:, 1], xy[:, 0]))    
-    return xy[ind, :]
 
 if __name__ == "__main__":
     args = parse_args()
 
-    tmpname = "tmp_tube"
+    tmpname = f"tmp_tube_{os.getpid()}"     # unique: several can run side by side
+    res = args.res * (1 + args.seed / 200)
     with open(f"{tmpname}.geo", "w") as ofile:
-        code = gmsh_code_tube_header.format(L=args.L, R=args.R, res=args.res) + gmesh_code_tube_body
+        code = gmsh_code_tube_header.format(L=args.L, R=args.R, res=res) + gmesh_code_tube_body
         ofile.write(code)
 
     # gmsh's Python API, which needs no gmsh executable on the path.
@@ -65,36 +63,18 @@ if __name__ == "__main__":
     gmsh.option.setNumber("General.Terminal", 0)
     gmsh.open(f"{tmpname}.geo")
     gmsh.model.mesh.generate(3)
-    gmsh.write(f"{tmpname}.msh")
+    nodes, elems = mesh_arrays(3)
     gmsh.finalize()
-
-    mesh = meshio.read(f"{tmpname}.msh")
-
     os.remove(f"{tmpname}.geo")
-    os.remove(f"{tmpname}.msh")
+    print(len(nodes), "vertices", len(elems), "cells")
 
-    print(mesh)
-    nodes = mesh.points
-    cells = [c for c in mesh.cells if c.type == "tetra"]
-    assert(len(cells)==1)
-    elems = cells[0].data
-
-    eps = 1e-7
-    z_max = nodes[:, 2].max()
-    z_min = nodes[:, 2].min()
-    L = z_max-z_min
-
-    # Check periodicity
-    xy_0 = xysort(nodes[nodes[:, 2] < z_min + eps, :2])
-    xy_1 = xysort(nodes[nodes[:, 2] > z_max - eps, :2])
-    dxymax = np.linalg.norm(xy_1-xy_0, axis=1).max()
-    print(dxymax)
-    assert(dxymax < eps)
-
-    mesh = numpy_to_dolfin(nodes, elems)
-    with df.HDF5File(mesh.mpi_comm(), "tube.h5", "w") as h5f:
-        h5f.write(mesh, "mesh")
+    z = nodes[:, 2]
+    check_periodic(nodes, 2, z.min(), z.max(), tol=1e-7)
+    write_mesh_arrays(args.o, nodes, elems)
 
     if args.show:
+        import dolfin as df
+        from meshtools.io import numpy_to_dolfin
+        mesh = numpy_to_dolfin(nodes, elems)
         with df.XDMFFile(mesh.mpi_comm(), "tube_show.xdmf") as xdmff:
             xdmff.write(mesh)

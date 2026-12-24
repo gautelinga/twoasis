@@ -10,7 +10,7 @@ from twoasis.backend import (
     inner, interpolate, ksp, lhs, Matrix, MPI, nabla_grad, norm, normalize, owned_dofs,
     PETScKrylovSolver, rhs, space_mesh, TestFunctions, Timer, TrialFunctions, ufl, Vector)
 from twoasis.common import dual, telemetry
-from twoasis.problems import info_blue
+from twoasis.problems import info_blue, info_red
 from twoasis.common.utilities import axpy, mass_norm2, mult, pointwise
 from twoasis.solvers import scalar_assemble, scalar_solve, setup
 import math
@@ -46,23 +46,81 @@ def check_chns_options(chns_solve, initial_guess, dt_split_max, phase_refine):
             initial_guess))
 
 
+def chns_coupling(chns_solver, mobility_degeneracy, phase_field_degree,
+                  chemical_potential_degree, pressure_degree, phase_refine=0):
+    """chns_solver with the capillary coupling a degenerate mobility needs; ValueError where
+    it has none.
+
+    A chemical potential of higher degree than the pressure has mesh-scale modes whose force
+    the pressure cannot absorb. A constant mobility damps them; a degenerate one leaves them
+    nearly undamped in the bulk, where the coupled solve's outer iterations then grow as the
+    floor falls (46 at 1e-3 against 5), and the split step blows up at any time step tried.
+    The bulk coupling ("bulk", or "p1") couples g there only through its P1 interpolant. So
+    with mobility_degeneracy > 0 and a P2 (phi, g) over a P1 pressure, the coupling defaults to
+    "bulk", and "full" is refused unless chns_solver's "reference_full" asks for it (a
+    reference run, against which to measure "bulk"). The bulk coupling exists for a P2 phase
+    field and chemical potential on the flow mesh, in the coupled and the split step (bulk.py):
+    other degrees above the pressure's, and the dual mesh (phase_refine > 0), are refused with
+    a degenerate mobility. A g no richer than the pressure needs nothing."""
+    reference = chns_solver.get("reference_full", False)
+    if not mobility_degeneracy:
+        if reference:
+            raise ValueError("chns_solver reference_full is for a degenerate mobility "
+                             "(mobility_degeneracy > 0)")
+        return chns_solver
+    if chemical_potential_degree <= pressure_degree:
+        return chns_solver
+    if (phase_field_degree, chemical_potential_degree) != (2, 2):
+        raise ValueError(
+            "mobility_degeneracy={}: a P{} chemical potential over a P{} pressure needs the bulk "
+            "capillary coupling, which exists for a P2 phase field and chemical potential "
+            "only".format(mobility_degeneracy, chemical_potential_degree, pressure_degree))
+    if phase_refine:
+        raise ValueError(
+            "mobility_degeneracy={} with a P2 chemical potential needs the bulk capillary "
+            "coupling, which has no dual mesh: phase_refine=0".format(mobility_degeneracy))
+    coupling = chns_solver.get("coupling")
+    if coupling is None:
+        info_blue("Degenerate mobility: chns_solver coupling 'bulk' (the full coupling leaves "
+                  "g's bulk modes undamped)")
+        return dict(chns_solver, coupling="bulk")
+    if coupling == "full":
+        if not reference:
+            raise ValueError(
+                "mobility_degeneracy={}: chns_solver coupling 'full' leaves g's bulk modes "
+                "undamped; use 'bulk' (the default), or set reference_full for a reference "
+                "run".format(mobility_degeneracy))
+        info_red("chns_solver coupling 'full' with a degenerate mobility: a reference run "
+                 "(reference_full)")
+    elif reference:
+        raise ValueError("chns_solver reference_full is for coupling 'full' (here {!r})".format(
+            coupling))
+    return chns_solver
+
+
+# dolfin's Krylov solver parameters: a solver's own settings give any of them for that
+# solver alone, over krylov_solvers
+KRYLOV_PARAMETERS = ("relative_tolerance", "absolute_tolerance", "divergence_limit",
+                     "maximum_iterations", "monitor_convergence", "nonzero_initial_guess",
+                     "report", "error_on_nonconvergence")
+
+
 def krylov_solver_parameters(name, cfg, krylov_solvers):
     """Parameters for the Krylov solver whose settings are NS_parameters[name] (`cfg`).
 
-    The settings in `krylov_solvers` apply to every solver. The relative tolerance
-    and the iteration limit are taken from the first of these that gives a value:
-    the solver's own settings, `krylov_solvers`, and the solver's default in
-    KRYLOV_TOLERANCES. So krylov_solvers='{"relative_tolerance": 1e-10}' tightens
+    The settings in `krylov_solvers` apply to every solver; the solver's own settings
+    give any of KRYLOV_PARAMETERS for it alone, over them. The relative tolerance and
+    the iteration limit fall back to the solver's default in KRYLOV_TOLERANCES when
+    neither gives one. So krylov_solvers='{"relative_tolerance": 1e-10}' tightens
     every solve, while pressure_krylov_solver='{"relative_tolerance": 1e-10}'
-    tightens only the pressure solve.
+    tightens only the pressure solve, and chns_solver='{"absolute_tolerance": 1e-16}'
+    only the coupled CH-NS solve's.
     """
     from twoasis.problems.TPfracStep import KRYLOV_TOLERANCES
     params = {key: value for key, value in krylov_solvers.items() if value is not None}
+    params.update((key, cfg[key]) for key in KRYLOV_PARAMETERS if cfg.get(key) is not None)
     for key, default in KRYLOV_TOLERANCES.get(name, {}).items():
-        value = cfg.get(key)
-        if value is None:
-            value = krylov_solvers.get(key)
-        params[key] = default if value is None else value
+        params.setdefault(key, default)
     return params
 
 
@@ -265,6 +323,7 @@ class PhaseFieldSchur:
         self.alpha = self.c = self.H_coefficients = self.B = None
         self.s = 0.0
         self.mobility = self.k = None
+        self.Kdiag = None           # local_mobility's: the diagonal of phi's stiffness
 
     def inner(self, k):
         """Count inner solve k's iterations (telemetry's role phase_field_H), and warn
@@ -325,21 +384,54 @@ class PhaseFieldSchur:
             self.H_coefficients = new
 
     def system_H(self):
-        """H1 = B + beta Mphi and H2 = G + delta Mphi, G = -D, from this setup's B, D."""
+        """H1 = B + beta Mphi and H2 = G + delta Mphi, G = -D, from this setup's B, D.
+
+        With a variable mobility m (B = the m-weighted stiffness), beta and delta vary
+        with it, beta_i = sqrt(alpha m_i/k), delta_i = sqrt(alpha k/m_i) (k = sigma_bar
+        eps; beta_i delta_i = alpha), as diagonal scalings D_b^1/2 Mphi D_b^1/2: each
+        node's two error terms balanced with its own mobility, read off the system as
+        m_i = B_ii/K_ii (K phi's stiffness). A constant mobility (m_i all within 1e-8 of
+        each other) takes the scalar beta, delta of self.mobility."""
         from petsc4py import PETSc
-        r = math.sqrt(self.alpha * self.c)
-        beta, delta = r / self.k, r / self.mobility
         same = PETSc.Mat.Structure.SUBSET_NONZERO_PATTERN
         H1 = self.B.copy()
-        H1.axpy(beta, self.Mphi, same)
         H2 = self.D.copy()
         H2.scale(-1.0)
-        H2.axpy(delta, self.Mphi, same)
+        m = self.local_mobility()
+        if m is None:
+            r = math.sqrt(self.alpha * self.c)
+            beta, delta = r / self.k, r / self.mobility
+            H1.axpy(beta, self.Mphi, same)
+            H2.axpy(delta, self.Mphi, same)
+        else:
+            for H, w in ((H1, self.alpha / self.k * m), (H2, self.alpha * self.k / m)):
+                w.sqrtabs()
+                w.sqrtabs()                 # (sqrt of the weight) for D^1/2 M D^1/2
+                Mw = self.Mphi.copy()
+                Mw.diagonalScale(L=w, R=w)
+                H.axpy(1.0, Mw, same)
+                Mw.destroy()
         for H in (H1, H2):
             H.zeroRowsColumns(self.fixed, diag=1.)
         self.kH.setOperators(H1)
         self.kH2.setOperators(H2)
         self.second = self.kH2
+
+    def local_mobility(self):
+        """The mobility at phi's nodes, B_ii/K_ii (a PETSc Vec), or None if it is constant."""
+        if self.Kdiag is None:
+            K = self.block(self.Kphi_form)
+            self.Kdiag = K.getDiagonal()
+            K.destroy()
+        m = self.B.getDiagonal()
+        m.pointwiseDivide(m, self.Kdiag)
+        lo, hi = m.min()[1], m.max()[1]
+        if hi - lo <= 1e-8 * abs(hi):
+            m.destroy()
+            return None
+        m.abs()
+        m.shift(1e-300)
+        return m
 
     def shifts(self):
         """The mass shifts of H1 and H2 (one when they are the same)."""
@@ -808,7 +900,7 @@ def convection_form(w, u, v, skew, coefficient=1.0):
 
 
 def phase_field_system(phi, xi, g, eta, phi_1, u_adv, normal, M, sigma, sigma_bar,
-                       epsilon, angles, ds):
+                       epsilon, angles, ds, mobility=None, wall_relaxation=None):
     """Forms and matrices of the (phi, g) system of the Cahn-Hilliard equation.
 
     The double-well potential is linearized about phi_1 (tangent line), with an
@@ -821,7 +913,19 @@ def phase_field_system(phi, xi, g, eta, phi_1, u_adv, normal, M, sigma, sigma_ba
     alpha0 last set. a_pf_coupled is the same without the advection, for the coupled
     CH-NS step, which has it in a block of its own (monolithic.py). Lpft is the
     right-hand side of the linearized potential. Mpf is phi's mass matrix for products
-    (its own block only: the mixed space's pattern holds four) and its form.
+    (its own block only: the mixed space's pattern holds four) and its
+    form. a_pf_adv is the advection's form alone (the split step's projection,
+    bulk.py).
+
+    `mobility`, if given, is the mobility's UFL expression in place of the constant M
+    (a degenerate mobility, degenerate_mobility). `wall_relaxation`, if given, is 1/Gamma
+    (a Constant) of the walls' relaxation condition Dphi/Dt = -Gamma L(phi), L =
+    sigma_bar eps dphi/dn - sigma cos(theta) f_w'(phi), on the walls with a contact
+    angle: the term -(1/Gamma) dphi/dt psi ds in g's equation (the walls are no-slip, so
+    Dphi/Dt = dphi/dt there). Its time derivative's new level, alpha0 phi, is in the form;
+    Mw (returned; None without relaxation) is its wall mass matrix, -(1/Gamma) phi eta ds,
+    with which the caller adds the earlier levels to the right-hand side as it does with
+    Mpf.
     """
     fprime = potential_linear_derivative(phi, phi_1)
     fwprime = wall_potential_linear_derivative(phi, phi_1)
@@ -834,14 +938,36 @@ def phase_field_system(phi, xi, g, eta, phi_1, u_adv, normal, M, sigma, sigma_ba
     # Conservative advection of phi: -int phi (u.grad xi) dx + int (u.n) phi xi ds.
     # The boundary term gives the right flux at open boundaries.
     a_pf = -inner(dot(grad(xi), u_adv), phi) * dx + dot(u_adv, normal) * xi * phi * ds
-    a_rest = (M * inner(grad(g), grad(xi)) * dx + g * eta * dx
-              - sigma_bar * epsilon * inner(grad(phi), grad(eta)) * dx)
+    a_rest = ((M if mobility is None else mobility) * inner(grad(g), grad(xi)) * dx
+              + g * eta * dx - sigma_bar * epsilon * inner(grad(phi), grad(eta)) * dx)
     alpha0 = constant_on(0.0, space_mesh(
         ufl.algorithms.extract_arguments(phi)[0].ufl_function_space()))
-    a_coupled = apft + a_rest + alpha0 * mass
-    return dict(Apf=Mphi, Mpf=(assemble(mass, couplings="form"), mass), Lpft=Lpft,
+    time = alpha0 * mass
+    Mw = None
+    if wall_relaxation is not None and angles:
+        wall = sum(-wall_relaxation * phi * eta * ds(mark) for _, mark in angles)
+        time = time + alpha0 * wall
+        Mw = assemble(wall)
+    a_coupled = apft + a_rest + time
+    return dict(Apf=Mphi, Mpf=(assemble(mass, couplings="form"), mass), Lpft=Lpft, a_pf_adv=a_pf,
                 a_pf_full=(a_pf + a_coupled, alpha0), a_pf_coupled=(a_coupled, alpha0),
-                Apf_alpha=np.full(1, np.nan))
+                Apf_alpha=np.full(1, np.nan), Mw=Mw)
+
+
+def degenerate_mobility(M, phi_s, degeneracy, floor):
+    """The mobility M ((1 - phi*^2)_+^p + floor) of the phase phi* (a UFL expression: the
+    phase field extrapolated to the new step), p = degeneracy: zero in the bulk phases
+    (also where phi* overshoots +-1), M (1 + floor) at the interface's centre."""
+    return M * (ufl.max_value(1. - phi_s**2, 0.)**degeneracy + floor)
+
+
+def wall_relaxation_coefficient(wall_friction, epsilon):
+    """1/Gamma of the walls' relaxation condition for a contact line of friction zeta (per
+    length, a viscosity): its dissipation (1/Gamma) int (dphi/dt)^2 ds, for the interface's
+    tanh profile carried along the wall at speed V, is zeta V^2 with 1/Gamma = 3 eps
+    zeta/(2 sqrt 2) (the profile's int phi'^2 = 2 sqrt 2/(3 eps), the contact angle's
+    stretching of the profile along the wall left out)."""
+    return 3. * epsilon * wall_friction / (2. * math.sqrt(2.))
 
 
 def assemble_phase_field_system(alpha0, Apf, a_pf_full, Apf_alpha, Mpf,

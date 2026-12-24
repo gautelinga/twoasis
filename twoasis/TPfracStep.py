@@ -171,6 +171,11 @@ if chemical_potential_degree is None:
 # Recorded in the checkpoints, so a restart builds the spaces they were written in
 NS_parameters.update(phase_field_degree=phase_field_degree,
                      chemical_potential_degree=chemical_potential_degree)
+# A degenerate mobility's capillary coupling (default "bulk"), recorded for the checkpoints
+chns_solver = twoasis.solvers.TPfracStep.chns_coupling(
+    chns_solver, mobility_degeneracy, phase_field_degree, chemical_potential_degree,
+    pressure_degree, phase_refine)
+NS_parameters.update(chns_solver=chns_solver)
 # The phase field's mesh: the flow mesh, or with phase_refine > 0 its uniform refinement
 # (the dual mesh, twoasis/common/dual.py), where W lives.
 dual = twoasis.common.dual.start(mesh, phase_refine, constrained_domain)

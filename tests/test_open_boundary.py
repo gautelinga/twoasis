@@ -1,8 +1,8 @@
 """Open boundaries: SimplePore2D, a meniscus driven through a pore throat by
 pressure and phase-field Dirichlet conditions at the inlet and outlet.
 
-The mesh is generated with meshes/lattice_mesh.py (needs gmsh and meshio; the
-tests are skipped without them).
+The mesh is generated with meshes/lattice_mesh.py (needs gmsh; the
+tests are skipped without it).
 """
 import numpy as np
 
@@ -37,7 +37,7 @@ def test_physical_pressure_at_the_ends(pore_bdf, pore_ipcs):
     followed every step): the last timestamp, which holds p + phi*g, is zero at
     the ends' vertices."""
     import dolfin
-    from femtools.boundaries import read
+    from feluga.boundaries import read
     for wd, _ in (pore_bdf, pore_ipcs):
         case = wd / "results" / "data" / "1" / "Timestamps"
         mesh = dolfin.Mesh()

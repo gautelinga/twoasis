@@ -41,8 +41,8 @@ def results(tmp_path_factory):
     out = {}
     for backend in ("dolfin", "dolfinx"):
         def make(wd):
-            env = dict(os.environ, TWOASIS_BACKEND=backend, PYTHONPATH=str(REPO_ROOT),
-                       OMP_NUM_THREADS="1")
+            env = dict(os.environ, TWOASIS_BACKEND=backend, OMP_NUM_THREADS="1",
+                       PYTHONPATH=str(REPO_ROOT) + os.pathsep + os.environ.get("PYTHONPATH", ""))
             proc = subprocess.run([sys.executable, str(WORKER), str(wd / "out.npz")], env=env,
                                   capture_output=True, text=True, timeout=900)
             assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-4000:]

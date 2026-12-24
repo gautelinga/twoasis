@@ -16,10 +16,11 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Scientific/Engineering :: Mathematics",
 ]
-# dolfin (legacy 2019.2), mpi4py and h5py come from apt, and femtools, partractools
+# dolfin (legacy 2019.2), mpi4py and h5py come from apt, and feluga, partractools
 # and meshtools (the mesh scripts) from GitHub (see README.md): install with --no-deps.
-# femtools 696f85b (a commit: the dual mesh on DOLFINx needs what came after 2026.2.4),
-# partractools 2026.2.1 and meshtools 2026.2.0, which README.md and CI pin.
+# feluga 5c73230 (a commit: SolveFailed, block_constants and dolfin runs that do not grow in
+# memory came after its 2026.2.4),
+# partractools 2026.2.1 and meshtools 2026.2.1 (gmsh_arrays), which README.md and CI pin.
 dependencies = ["numpy", "h5py"]
 
 [project.urls]

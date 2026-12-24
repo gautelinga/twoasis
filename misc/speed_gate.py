@@ -27,7 +27,8 @@ CASES = {"PeriodicBubble2D": 0.00025, "Bubble2D": 0.002}
 
 
 def run(problem, dt, backend, steps, nproc, folder):
-    env = dict(os.environ, TWOASIS_BACKEND=backend, PYTHONPATH=str(ROOT), OMP_NUM_THREADS="1")
+    env = dict(os.environ, TWOASIS_BACKEND=backend, OMP_NUM_THREADS="1",
+               PYTHONPATH=str(ROOT) + os.pathsep + os.environ.get("PYTHONPATH", ""))
     args = ["twoasis", "TPfracStep", "problem=" + problem, "T={!r}".format(dt * (steps + 0.5)),
             "telemetry=true", "stat_interval=1000000", "save_step=1000000",
             "checkpoint=1000000", "plot_interval=1000000", "timestamps_interval=1000000",

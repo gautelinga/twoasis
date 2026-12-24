@@ -106,7 +106,6 @@ def test_problem_runs(tmp_path, problem, solver):
 def simplepore2d(meshes):
     """SimplePore2D's lattice, made by meshes/lattice_mesh.py."""
     pytest.importorskip("gmsh")
-    pytest.importorskip("meshio")
     subprocess.run([sys.executable, str(REPO_ROOT / "meshes" / "lattice_mesh.py"), "-res", "0.1"],
                    cwd=str(meshes), check=True, capture_output=True, timeout=300)
     return dict(res=0.1)
@@ -137,7 +136,7 @@ def test_problem_runs_on_dual_mesh(tmp_path, problem):
 def test_mesh_problem_restart_on_other_process_count(tmp_path, problem, nprocs):
     """A checkpoint written in serial, restarted on nprocs processes (the mesh
     read and its periodic partition repaired, Porous3D: partitioned by
-    femtools), continues as the uninterrupted serial run does. The checkpoint is
+    feluga), continues as the uninterrupted serial run does. The checkpoint is
     the run's second, whose dof tables are those of its first, linked."""
     require_mpi(nprocs)
     params = dict(QUIET, problem=problem, dt=1e-4, checkpoint=2, **with_mesh(tmp_path, problem))
@@ -216,11 +215,11 @@ def test_partrac_case_walls(tmp_path):
     for wall_upgrade, and 1 and 3 processes write the same facets."""
     import shutil
     import dolfin
-    from femtools.boundaries import read
+    from feluga.boundaries import read
     from partractools.case import read_params
     from twoasis.problems.TPfracStep.CylArr2D import get_fname
     # The expected walls from dolfin, whichever backend the runs are on
-    from femtools.backend.dolfin import mark_walls, read_mesh_file as load_mesh
+    from feluga.backend.dolfin import mark_walls, read_mesh_file as load_mesh
     require_mpi(3)
     params = with_mesh(tmp_path, "CylArr2D")
     mesh = load_mesh(str(tmp_path / get_fname(ext="h5", **params)))

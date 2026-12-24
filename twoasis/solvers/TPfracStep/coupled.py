@@ -28,6 +28,8 @@ number of iterations is meant not to grow as the mesh is refined. It is the pres
 with the rotational update; the coupled solution itself has no rotational term.
 """
 
+from feluga.ksp import SolveFailed
+from feluga.nullspace import block_constants
 from twoasis.backend import (
     apply_bc, as_backend_type, assemble, dx, fixed_dofs, Function, interpolate, ksp, normalize,
     TestFunction)
@@ -39,8 +41,7 @@ def solver_options(cfg, dim):
     """PETSc options for the coupled solver from its settings `cfg`: the outer
     solver_type, restarted every 100 iterations (fgmres, so that the inner solves may
     also be Krylov ones, set in petsc_options), and one BoomerAMG cycle for each inner
-    solve (femtools.ksp.BOOMERAMG_3D's settings in 3D); cfg's petsc_options override
-    them."""
+    solve (feluga.ksp.BOOMERAMG_3D's settings in 3D); cfg's petsc_options override them."""
     amg = dict(ksp.BOOMERAMG, **(ksp.BOOMERAMG_3D if dim == 3 else {}))
     options = {"ksp_type": ksp.KSP_NAMES.get(cfg.get("solver_type", "fgmres"),
                                              cfg.get("solver_type", "fgmres")),
@@ -159,13 +160,7 @@ class CoupledVelocityPressure:
             one.set(1.0)
             one.normalize()
             null_p = PETSc.NullSpace().create(vectors=[one], comm=comm)
-            z = self.K.createVecRight()
-            z.set(0.0)
-            zp = z.getSubVector(self.isets[-1])
-            one.copy(zp)
-            z.restoreSubVector(self.isets[-1], zp)
-            z.normalize()
-            self.K.setNullSpace(PETSc.NullSpace().create(vectors=[z], comm=comm))
+            self.K.setNullSpace(block_constants(self.K.createVecRight(), self.isets[-1]))
 
         # mu over the lumped pressure mass (the pressure is of a lower degree than the
         # velocity, so mu_ is interpolated onto Q each step)
@@ -244,9 +239,8 @@ class CoupledVelocityPressure:
         telemetry.current.count("coupled", its)
         if reason < 0:
             if reason != PETSc.KSP.ConvergedReason.DIVERGED_MAX_IT:
-                raise RuntimeError("timestep {}: the coupled velocity-pressure solve failed "
-                                   "(PETSc reason {}, {} iterations)".format(tstep, reason,
-                                                                             its))
+                raise SolveFailed("timestep {}: the coupled velocity-pressure solve".format(tstep),
+                                  reason, its)
             info_red("Warning: timestep {}: the coupled velocity-pressure solve stopped at "
                      "its {} iterations without converging".format(tstep, its))
 

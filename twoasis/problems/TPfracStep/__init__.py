@@ -155,7 +155,7 @@ NS_parameters.update(
     pressure_krylov_solver=dict(
         solver_type='gmres',
         preconditioner_type='hypre_amg'),  # scales better than 'petsc_amg' on large meshes;
-                                           # femtools.ksp.BOOMERAMG_3D's settings in 3D
+                                           # feluga.ksp.BOOMERAMG_3D's settings in 3D
                                            # (as any BoomerAMG has there)
 
     phase_field_krylov_solver=dict(

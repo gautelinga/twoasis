@@ -11,7 +11,7 @@ from twoasis.backend import (
     PETScKrylovSolver, rhs, space_mesh, TestFunctions, Timer, TrialFunctions, ufl, Vector)
 from twoasis.common import dual, telemetry
 from twoasis.problems import info_blue
-from twoasis.common.utilities import axpy, mass_norm2, mult, nonzero_part, pointwise
+from twoasis.common.utilities import axpy, mass_norm2, mult, pointwise
 from twoasis.solvers import scalar_assemble, scalar_solve, setup
 import math
 import numpy as np
@@ -52,7 +52,7 @@ def krylov_solver_parameters(name, cfg, krylov_solvers):
 
 def krylov_solver(name, cfg, krylov_solvers, pc_options=None):
     """Krylov solver for NS_parameters[name] (`cfg`): its solver_type and
-    preconditioner_type (PETSc's names, or dolfin's: femtools.ksp), then its
+    preconditioner_type (PETSc's names, or dolfin's: feluga.ksp), then its
     petsc_options, any further PETSc options, which are set under the prefix
     '<name>_' (e.g. {"sub_pc_type": "icc"} for bjacobi). `pc_options`, when
     given, replace the preconditioner_type's options."""
@@ -99,7 +99,7 @@ def velocity_preconditioner(cfg, dt, rho, mu, mesh, velocity_degree):
 
 def for_dimension(cfg, dim):
     """A Krylov solver's settings `cfg` for a mesh of dimension `dim`: in 3D a BoomerAMG
-    takes femtools.ksp.BOOMERAMG_3D's settings, which cfg's petsc_options override."""
+    takes feluga.ksp.BOOMERAMG_3D's settings, which cfg's petsc_options override."""
     if dim == 3 and ksp.PC_NAMES.get(cfg['preconditioner_type']) == ksp.BOOMERAMG:
         cfg = dict(cfg, petsc_options=dict(ksp.BOOMERAMG_3D, **cfg.get('petsc_options', {})))
     return cfg
@@ -259,7 +259,7 @@ def phase_field_schur_solver(W, phase_field_krylov_solver, krylov_solvers, bcs):
     plus a stiffness matrix, is solved with one BoomerAMG cycle, whose cost does not
     grow as the mesh is refined, while a Krylov solve's iterations would: with HMIS
     coarsening and ext+i interpolation, which depend less on the order of the dofs
-    than the default (H_BOOMERAMG_2D; femtools.ksp.BOOMERAMG_3D's settings in 3D,
+    than the default (H_BOOMERAMG_2D; feluga.ksp.BOOMERAMG_3D's settings in 3D,
     whose aggressive coarsening makes the outer iterations grow in 2D); Mg, a mass
     matrix, with four Chebyshev-Jacobi iterations. An inner Krylov solve (H_ksp_type
     cg, say) is not a fixed linear map, so the outer method must then be a flexible
@@ -510,7 +510,7 @@ def wall_potential_linear_derivative(phi, phi0):
 
 class PhaseFieldOnVelocitySpace:
     """The phase field phi, taken from the mixed (phi, g) function, as a Function
-    c on the velocity space V, by femtools.fast_interpolation: a transfer matrix
+    c on the velocity space V, by feluga.fast_interpolation: a transfer matrix
     built once, then a sparse matrix-vector product per update. On the dual mesh,
     phi at V's nodes, which are the phase field's mesh's too (DualMesh.inject)."""
 
@@ -647,9 +647,9 @@ def phase_field_system(phi, xi, g, eta, phi_1, u_adv, normal, M, sigma, sigma_ba
     term alpha0 times phi's mass matrix. a_pf_full holds that form, with alpha0 a
     Constant on the phase field's mesh (its second item), so that another alpha0 (a
     variable time step) does not make another form to compile; Apf_alpha holds the
-    alpha0 last set. Lpft is the right-hand side of the
-    linearized potential. Mpf is phi's mass matrix for products (its nonzero entries
-    only: the mixed space's pattern holds four blocks) and its form.
+    alpha0 last set. Lpft is the right-hand side of the linearized potential. Mpf is
+    phi's mass matrix for products (its own block only: the mixed space's pattern holds
+    four) and its form.
     """
     fprime = potential_linear_derivative(phi, phi_1)
     fwprime = wall_potential_linear_derivative(phi, phi_1)
@@ -666,7 +666,7 @@ def phase_field_system(phi, xi, g, eta, phi_1, u_adv, normal, M, sigma, sigma_ba
               - sigma_bar * epsilon * inner(grad(phi), grad(eta)) * dx)
     alpha0 = constant_on(0.0, space_mesh(
         ufl.algorithms.extract_arguments(phi)[0].ufl_function_space()))
-    return dict(Apf=Mphi, Mpf=(nonzero_part(Mphi), mass), Lpft=Lpft,
+    return dict(Apf=Mphi, Mpf=(assemble(mass, couplings="form"), mass), Lpft=Lpft,
                 a_pf_full=(a_pf + apft + a_rest + alpha0 * mass, alpha0),
                 Apf_alpha=np.full(1, np.nan))
 

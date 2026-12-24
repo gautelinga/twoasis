@@ -10,13 +10,11 @@ Writes lattice_Lx{Lx}_Ly{Ly}_r{rad}_dx{res}.h5 (the mesh) and .dat (one line
 inside meshes/, where SimplePore2D looks for them.
 """
 import argparse
-import os
 
 import gmsh
-import meshio
 import numpy as np
-import dolfin as df
-from meshtools.io import numpy_to_dolfin
+from feluga.dolfin_layout import write_mesh_arrays
+from meshtools.gmsh_arrays import check_periodic, mesh_arrays
 
 
 def parse_args():
@@ -28,7 +26,8 @@ def parse_args():
     return parser.parse_args()
 
 
-def make_mesh(Lx, Ly, rad, res, mshfile):
+def make_mesh(Lx, Ly, rad, res):
+    """(nodes, cells) of the mesh."""
     gmsh.initialize()
     gmsh.option.setNumber("General.Terminal", 0)
     gmsh.model.add("lattice")
@@ -52,36 +51,17 @@ def make_mesh(Lx, Ly, rad, res, mshfile):
 
     gmsh.option.setNumber("Mesh.CharacteristicLengthMax", res)
     gmsh.model.mesh.generate(2)
-    gmsh.write(mshfile)
+    nodes, cells = mesh_arrays(2)
     gmsh.finalize()
+    return nodes, cells
 
 
 if __name__ == "__main__":
     args = parse_args()
     fname = "lattice_Lx{}_Ly{}_r{}_dx{}".format(args.Lx, args.Ly, args.rad, args.res)
 
-    mshfile = "tmp_lattice.msh"
-    make_mesh(args.Lx, args.Ly, args.rad, args.res, mshfile)
-    msh = meshio.read(mshfile)
-    os.remove(mshfile)
-
-    # Keep only the triangles and the nodes they use (gmsh also stores the
-    # geometry points, e.g. disk centres outside the domain).
-    elems = [c for c in msh.cells if c.type == "triangle"][0].data
-    used = np.unique(elems)
-    renumber = -np.ones(len(msh.points), dtype=int)
-    renumber[used] = np.arange(len(used))
-    nodes = msh.points[used, :2]
-    elems = renumber[elems]
-
-    # Check that the nodes on the top and bottom boundaries match.
-    eps = 1e-7
-    xs_bottom = np.sort(nodes[nodes[:, 1] < -args.Ly/2 + eps, 0])
-    xs_top = np.sort(nodes[nodes[:, 1] > args.Ly/2 - eps, 0])
-    assert len(xs_bottom) == len(xs_top) and np.abs(xs_bottom - xs_top).max() < eps
-
-    mesh = numpy_to_dolfin(nodes, elems)
-    with df.HDF5File(mesh.mpi_comm(), fname + ".h5", "w") as h5f:
-        h5f.write(mesh, "mesh")
+    nodes, cells = make_mesh(args.Lx, args.Ly, args.rad, args.res)
+    check_periodic(nodes, 1, -args.Ly / 2, args.Ly / 2)
+    write_mesh_arrays(fname + ".h5", nodes, cells)
     np.savetxt(fname + ".dat", [[0., -args.Ly/2, args.rad], [0., args.Ly/2, args.rad]])
-    print("Wrote {}.h5 ({} cells) and {}.dat".format(fname, mesh.num_cells(), fname))
+    print("Wrote {}.h5 ({} cells) and {}.dat".format(fname, len(cells), fname))

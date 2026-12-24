@@ -107,9 +107,9 @@ def test_auto_velocity_preconditioner_by_dt_nu_over_h2():
 
 
 def test_boomeramg_takes_the_3d_settings_in_3d():
-    """In 3D a BoomerAMG takes femtools.ksp.BOOMERAMG_3D's settings (the solver's own
+    """In 3D a BoomerAMG takes feluga.ksp.BOOMERAMG_3D's settings (the solver's own
     petsc_options win); in 2D, and another preconditioner, none."""
-    from femtools import ksp
+    from feluga import ksp
     from twoasis.solvers.TPfracStep import for_dimension
     amg = dict(solver_type="bicgstab", preconditioner_type="hypre_amg")
     assert ksp.BOOMERAMG_3D.items() <= for_dimension(amg, 3)["petsc_options"].items()
@@ -124,7 +124,7 @@ def schur_solve(n, fixed=False, petsc_options=None, alpha=1., mobility=1e-2):
     """Solve a (phi, g) system on an n x n mesh with the PhaseFieldSchur
     preconditioner (fixed: phi prescribed on the boundary); returns the solver."""
     from twoasis.solvers.TPfracStep import phase_field_krylov_solve, phase_field_schur_solver
-    from femtools.fast_bc import apply
+    from feluga.fast_bc import apply
     mesh = dolfin.UnitSquareMesh(n, n)
     P1 = dolfin.FiniteElement("CG", mesh.ufl_cell(), 1)
     W = dolfin.FunctionSpace(mesh, dolfin.MixedElement([P1, P1]))
@@ -262,7 +262,7 @@ def test_velocity_tolerance_factor(factor):
 
 
 def test_boomeramg_3d_settings():
-    """The 3D pressure's BoomerAMG takes femtools.ksp.BOOMERAMG_3D's settings, which the
+    """The 3D pressure's BoomerAMG takes feluga.ksp.BOOMERAMG_3D's settings, which the
     pressure's petsc_options override; 2D and other preconditioners take none."""
     from petsc4py import PETSc
     key = "pressure_krylov_solver_pc_hypre_boomeramg_coarsen_type"
@@ -412,7 +412,7 @@ def test_periodic_map_follows_command_line():
 PERIODIC_3D = r"""
 import sys
 from dolfin import FiniteElement, FunctionSpace, MixedElement, MPI, set_log_level
-from femtools.periodic_partition import PairingError
+from feluga.periodic_partition import PairingError
 from twoasis.backend import check_periodic_pairing
 from twoasis.problems.TPfracStep.shared import centred, load_mesh, PeriodicBox
 set_log_level(40)
@@ -440,7 +440,7 @@ import sys
 import h5py
 import numpy as np
 import dolfin as df
-from femtools.periodic_partition import PairingError
+from feluga.periodic_partition import PairingError
 from twoasis.backend import check_periodic_pairing
 from twoasis.problems import post_import_problem
 from twoasis.problems.TPfracStep.shared import centred, PeriodicBox
@@ -503,7 +503,7 @@ def run_mpi_script(tmp_path, script, *args, nprocs=2):
 
 
 def test_periodic_3d_in_parallel(tmp_path):
-    """A periodic 3D mesh read on two processes (partitioned by femtools) gives
+    """A periodic 3D mesh read on two processes (partitioned by feluga) gives
     spaces that pass the pairing check, on a box centred at the origin; a space
     without the constraint fails it."""
     from conftest import require_mpi

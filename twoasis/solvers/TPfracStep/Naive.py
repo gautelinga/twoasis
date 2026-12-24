@@ -27,13 +27,13 @@ import math
 
 from twoasis.backend import (
     assemble, assemble_matrix, constant_nullspace, div, dot, dx, element_degree, Function,
-    grad, inner, lhs, normalize, PETScKrylovSolver, rhs, solve, TestFunction, TrialFunction)
+    grad, inner, ksp, lhs, normalize, PETScKrylovSolver, rhs, solve, TestFunction, TrialFunction)
 
 from twoasis.common.utilities import axpy, homogenize, mass_norm2, pointwise
 from twoasis.solvers.TPfracStep import __all__ as _solver_all
 from twoasis.solvers.TPfracStep import (
     add_contact_angles, PhaseFieldOnVelocitySpace, potential_linear_derivative,
-    set_mixed_fields, wall_potential_linear_derivative)
+    set_mixed_fields, SINGULAR_BOOMERAMG, wall_potential_linear_derivative)
 
 # The functions the main script takes from a solver.
 __all__ = list(_solver_all)
@@ -95,7 +95,9 @@ def setup(u_components, u, v, p, q, phi, g, xi, eta, q_, q_1, u_, u_1, p_, phi_,
     # (with a tight tolerance) on the complement of the constants.
     p_sol = None
     if not bcs['p']:
-        p_sol = PETScKrylovSolver('gmres', 'hypre_amg')
+        p_sol = PETScKrylovSolver()
+        ksp.configure(p_sol.ksp(), "pressure_krylov_solver_",
+                      ksp.solver_options('gmres', 'hypre_amg', SINGULAR_BOOMERAMG))
         p_sol.parameters.update(dict(relative_tolerance=1e-12, absolute_tolerance=1e-15,
                                      maximum_iterations=1000, error_on_nonconvergence=True))
 

@@ -97,6 +97,22 @@ def velocity_preconditioner(cfg, dt, rho, mu, mesh, velocity_degree):
     return dict(cfg, preconditioner_type=pc)
 
 
+# BoomerAMG on a singular matrix (a pressure without a Dirichlet condition): a sweep of
+# relaxation on the coarsest level, not hypre's default there, Gaussian elimination. The
+# coarsest level can be one unknown, whose entry is then zero up to round-off; elimination
+# fails where it is exactly zero ("Error in HYPRE solver, error code 1", now and then in a
+# run that rebuilds the preconditioner every step), and relaxation skips it.
+SINGULAR_BOOMERAMG = {"pc_hypre_boomeramg_relax_type_coarse": "symmetric-SOR/Jacobi"}
+
+
+def for_singular(cfg):
+    """A Krylov solver's settings `cfg` for a singular matrix: a BoomerAMG takes
+    SINGULAR_BOOMERAMG's settings, which cfg's petsc_options override."""
+    if ksp.PC_NAMES.get(cfg['preconditioner_type']) == ksp.BOOMERAMG:
+        cfg = dict(cfg, petsc_options=dict(SINGULAR_BOOMERAMG, **cfg.get('petsc_options', {})))
+    return cfg
+
+
 def for_dimension(cfg, dim):
     """A Krylov solver's settings `cfg` for a mesh of dimension `dim`: in 3D a BoomerAMG
     takes feluga.ksp.BOOMERAMG_3D's settings, which cfg's petsc_options override."""
@@ -129,6 +145,8 @@ def krylov_get_solvers(krylov_solvers, q_, mesh, bcs, velocity_krylov_solver,
             {'ksp_converged_use_initial_residual_norm': True}, **u_cfg.get('petsc_options', {})))
     u_sol = krylov_solver("velocity_krylov_solver", u_cfg, krylov_solvers)
     p_cfg = for_dimension(pressure_krylov_solver, dim)
+    if not bcs['p']:
+        p_cfg = for_singular(p_cfg)
     p_sol = krylov_solver("pressure_krylov_solver", p_cfg, krylov_solvers)
     if phase_field_krylov_solver['preconditioner_type'] == 'schur':
         pf_sol = phase_field_schur_solver(function_space(q_['phig']), phase_field_krylov_solver,

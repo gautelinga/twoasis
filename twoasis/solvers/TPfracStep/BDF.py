@@ -156,7 +156,8 @@ def setup(u_components, u, v, p, q, bcs, #dt,
         name = "coupled_krylov_solver"
         coupled = _coupled.CoupledVelocityPressure(
             u_components, x_, b, A, Ai, gradp, divu, d['Ap'], d['p_null'], bcs, Q, mu_,
-            homogenize, _coupled.solver_options(coupled_krylov_solver, len(u_components)),
+            homogenize, _coupled.solver_options(coupled_krylov_solver, len(u_components),
+                                                singular=not bcs['p']),
             krylov_solver_parameters(name, coupled_krylov_solver, krylov_solvers))
     d.update(coupled=coupled)
     return d

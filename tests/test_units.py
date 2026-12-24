@@ -120,6 +120,34 @@ def test_boomeramg_takes_the_3d_settings_in_3d():
     assert for_dimension(own, 3)["petsc_options"]["pc_hypre_boomeramg_coarsen_type"] == "PMIS"
 
 
+def test_boomeramg_on_a_singular_matrix():
+    """A pressure without a Dirichlet condition: BoomerAMG with for_singular's settings solves
+    a Neumann matrix (a hub joined to 11 leaves) whose coarsest level is one unknown with a
+    zero entry, where hypre's default there, Gaussian elimination, fails. Another
+    preconditioner is left as it is, and the coupled solver sets it for its pressure alone."""
+    from petsc4py import PETSc
+    from twoasis.solvers.TPfracStep import for_singular, SINGULAR_BOOMERAMG
+    from twoasis.solvers.TPfracStep.coupled import solver_options
+    n = 12
+    A = PETSc.Mat().createAIJ((n, n), nnz=n, comm=PETSc.COMM_SELF)
+    A[0, 0] = n - 1.
+    for i in range(1, n):
+        A[i, i], A[i, 0], A[0, i] = 1., -1., -1.
+    A.assemble()
+    A.setNullSpace(PETSc.NullSpace().create(constant=True, comm=PETSc.COMM_SELF))
+    x, b = A.createVecs()
+    b.setArray(np.arange(n) - (n - 1) / 2)
+    k = ksp_of(**for_singular(dict(solver_type="gmres", preconditioner_type="hypre_amg")))
+    k.setOperators(A)
+    k.solve(b, x)
+    assert k.getConvergedReason() > 0 and (A * x - b).norm() < 1e-4 * b.norm()
+
+    jacobi = dict(solver_type="gmres", preconditioner_type="jacobi")
+    assert for_singular(jacobi) == jacobi
+    singular, regular = solver_options({}, 3, singular=True), solver_options({}, 3)
+    assert singular == dict(regular, **{"p_" + k: v for k, v in SINGULAR_BOOMERAMG.items()})
+
+
 def schur_solve(n, fixed=False, petsc_options=None, alpha=1., mobility=1e-2):
     """Solve a (phi, g) system on an n x n mesh with the PhaseFieldSchur
     preconditioner (fixed: phi prescribed on the boundary); returns the solver."""
@@ -226,7 +254,7 @@ def solvers(mesh, **cfg):
         "dt", "velocity_degree")}
     params.update(rho=[1., 1.], mu=[1., 1.])     # a problem's; matched fluids here
     params.update(cfg)
-    return krylov_get_solvers(q_=dict(phig=dolfin.Function(W)), mesh=mesh, bcs=dict(phig=[]),
+    return krylov_get_solvers(q_=dict(phig=dolfin.Function(W)), mesh=mesh, bcs=dict(p=[], phig=[]),
                               **params)
 
 

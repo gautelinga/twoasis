@@ -46,23 +46,29 @@ def check_chns_options(chns_solve, initial_guess, dt_split_max, phase_refine):
             initial_guess))
 
 
+# dolfin's Krylov solver parameters: a solver's own settings give any of them for that
+# solver alone, over krylov_solvers
+KRYLOV_PARAMETERS = ("relative_tolerance", "absolute_tolerance", "divergence_limit",
+                     "maximum_iterations", "monitor_convergence", "nonzero_initial_guess",
+                     "report", "error_on_nonconvergence")
+
+
 def krylov_solver_parameters(name, cfg, krylov_solvers):
     """Parameters for the Krylov solver whose settings are NS_parameters[name] (`cfg`).
 
-    The settings in `krylov_solvers` apply to every solver. The relative tolerance
-    and the iteration limit are taken from the first of these that gives a value:
-    the solver's own settings, `krylov_solvers`, and the solver's default in
-    KRYLOV_TOLERANCES. So krylov_solvers='{"relative_tolerance": 1e-10}' tightens
+    The settings in `krylov_solvers` apply to every solver; the solver's own settings
+    give any of KRYLOV_PARAMETERS for it alone, over them. The relative tolerance and
+    the iteration limit fall back to the solver's default in KRYLOV_TOLERANCES when
+    neither gives one. So krylov_solvers='{"relative_tolerance": 1e-10}' tightens
     every solve, while pressure_krylov_solver='{"relative_tolerance": 1e-10}'
-    tightens only the pressure solve.
+    tightens only the pressure solve, and chns_solver='{"absolute_tolerance": 1e-16}'
+    only the coupled CH-NS solve's.
     """
     from twoasis.problems.TPfracStep import KRYLOV_TOLERANCES
     params = {key: value for key, value in krylov_solvers.items() if value is not None}
+    params.update((key, cfg[key]) for key in KRYLOV_PARAMETERS if cfg.get(key) is not None)
     for key, default in KRYLOV_TOLERANCES.get(name, {}).items():
-        value = cfg.get(key)
-        if value is None:
-            value = krylov_solvers.get(key)
-        params[key] = default if value is None else value
+        params.setdefault(key, default)
     return params
 
 

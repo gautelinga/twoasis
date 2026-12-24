@@ -18,8 +18,8 @@ classifiers = [
 ]
 # dolfin (legacy 2019.2), mpi4py and h5py come from apt, and feluga, partractools
 # and meshtools (the mesh scripts) from GitHub (see README.md): install with --no-deps.
-# feluga 5c73230 (a commit: SolveFailed, block_constants and dolfin runs that do not grow in
-# memory came after its 2026.2.4),
+# feluga 5c73230 (a commit: SolveFailed, block_constants, p2_edges and dolfin runs that do not
+# grow in memory came after its 2026.2.4),
 # partractools 2026.2.1 and meshtools 2026.2.1 (gmsh_arrays), which README.md and CI pin.
 dependencies = ["numpy", "h5py"]
 

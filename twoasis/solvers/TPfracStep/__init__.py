@@ -10,7 +10,7 @@ from twoasis.backend import (
     inner, interpolate, ksp, lhs, Matrix, MPI, nabla_grad, norm, normalize, owned_dofs,
     PETScKrylovSolver, rhs, space_mesh, TestFunctions, Timer, TrialFunctions, ufl, Vector)
 from twoasis.common import dual, telemetry
-from twoasis.problems import info_blue
+from twoasis.problems import info_blue, info_red
 from twoasis.common.utilities import axpy, mass_norm2, mult, pointwise
 from twoasis.solvers import scalar_assemble, scalar_solve, setup
 import math
@@ -44,6 +44,58 @@ def check_chns_options(chns_solve, initial_guess, dt_split_max, phase_refine):
     if initial_guess not in ("previous", "extrapolated"):
         raise ValueError("initial_guess={!r}: 'previous' or 'extrapolated'".format(
             initial_guess))
+
+
+def chns_coupling(chns_solver, mobility_degeneracy, phase_field_degree,
+                  chemical_potential_degree, pressure_degree, phase_refine=0):
+    """chns_solver with the capillary coupling a degenerate mobility needs; ValueError where
+    it has none.
+
+    A chemical potential of higher degree than the pressure has mesh-scale modes whose force
+    the pressure cannot absorb. A constant mobility damps them; a degenerate one leaves them
+    nearly undamped in the bulk, where the coupled solve's outer iterations then grow as the
+    floor falls (46 at 1e-3 against 5), and the split step blows up at any time step tried.
+    The bulk coupling ("bulk", or "p1") couples g there only through its P1 interpolant. So
+    with mobility_degeneracy > 0 and a P2 (phi, g) over a P1 pressure, the coupling defaults to
+    "bulk", and "full" is refused unless chns_solver's "reference_full" asks for it (a
+    reference run, against which to measure "bulk"). The bulk coupling exists for a P2 phase
+    field and chemical potential on the flow mesh, in the coupled and the split step (bulk.py):
+    other degrees above the pressure's, and the dual mesh (phase_refine > 0), are refused with
+    a degenerate mobility. A g no richer than the pressure needs nothing."""
+    reference = chns_solver.get("reference_full", False)
+    if not mobility_degeneracy:
+        if reference:
+            raise ValueError("chns_solver reference_full is for a degenerate mobility "
+                             "(mobility_degeneracy > 0)")
+        return chns_solver
+    if chemical_potential_degree <= pressure_degree:
+        return chns_solver
+    if (phase_field_degree, chemical_potential_degree) != (2, 2):
+        raise ValueError(
+            "mobility_degeneracy={}: a P{} chemical potential over a P{} pressure needs the bulk "
+            "capillary coupling, which exists for a P2 phase field and chemical potential "
+            "only".format(mobility_degeneracy, chemical_potential_degree, pressure_degree))
+    if phase_refine:
+        raise ValueError(
+            "mobility_degeneracy={} with a P2 chemical potential needs the bulk capillary "
+            "coupling, which has no dual mesh: phase_refine=0".format(mobility_degeneracy))
+    coupling = chns_solver.get("coupling")
+    if coupling is None:
+        info_blue("Degenerate mobility: chns_solver coupling 'bulk' (the full coupling leaves "
+                  "g's bulk modes undamped)")
+        return dict(chns_solver, coupling="bulk")
+    if coupling == "full":
+        if not reference:
+            raise ValueError(
+                "mobility_degeneracy={}: chns_solver coupling 'full' leaves g's bulk modes "
+                "undamped; use 'bulk' (the default), or set reference_full for a reference "
+                "run".format(mobility_degeneracy))
+        info_red("chns_solver coupling 'full' with a degenerate mobility: a reference run "
+                 "(reference_full)")
+    elif reference:
+        raise ValueError("chns_solver reference_full is for coupling 'full' (here {!r})".format(
+            coupling))
+    return chns_solver
 
 
 # dolfin's Krylov solver parameters: a solver's own settings give any of them for that
@@ -861,7 +913,9 @@ def phase_field_system(phi, xi, g, eta, phi_1, u_adv, normal, M, sigma, sigma_ba
     alpha0 last set. a_pf_coupled is the same without the advection, for the coupled
     CH-NS step, which has it in a block of its own (monolithic.py). Lpft is the
     right-hand side of the linearized potential. Mpf is phi's mass matrix for products
-    (its own block only: the mixed space's pattern holds four) and its form.
+    (its own block only: the mixed space's pattern holds four) and its
+    form. a_pf_adv is the advection's form alone (the split step's projection,
+    bulk.py).
 
     `mobility`, if given, is the mobility's UFL expression in place of the constant M
     (a degenerate mobility, degenerate_mobility). `wall_relaxation`, if given, is 1/Gamma
@@ -895,7 +949,7 @@ def phase_field_system(phi, xi, g, eta, phi_1, u_adv, normal, M, sigma, sigma_ba
         time = time + alpha0 * wall
         Mw = assemble(wall)
     a_coupled = apft + a_rest + time
-    return dict(Apf=Mphi, Mpf=(assemble(mass, couplings="form"), mass), Lpft=Lpft,
+    return dict(Apf=Mphi, Mpf=(assemble(mass, couplings="form"), mass), Lpft=Lpft, a_pf_adv=a_pf,
                 a_pf_full=(a_pf + a_coupled, alpha0), a_pf_coupled=(a_coupled, alpha0),
                 Apf_alpha=np.full(1, np.nan), Mw=Mw)
 

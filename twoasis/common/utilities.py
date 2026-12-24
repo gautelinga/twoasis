@@ -241,11 +241,16 @@ class PhiGradRHS:
     On the dual mesh (phig on a refinement of V's mesh) it is assembled there, against
     the test functions of V's element on that mesh, and taken to V's by the transpose
     of the prolongation (DualMesh.restrict_rhs): V's basis functions are those fine ones
-    combined, so this is the same integral, every quadrature point on the fine mesh."""
+    combined, so this is the same integral, every quadrature point on the fine mesh.
 
-    def __init__(self, phig_, V, i):
+    `phig_g`, if given, is the Function on phig_'s space whose g is taken (the projected
+    chemical potential, solvers/TPfracStep/bulk.py); phi is always phig_'s."""
+
+    def __init__(self, phig_, V, i, phig_g=None):
         from twoasis.common import dual
         phi_, g_ = split(phig_)
+        if phig_g is not None:
+            g_ = split(phig_g)[1]
         self.dual = dual.current()
         self.V = V
         if self.dual is None:

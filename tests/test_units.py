@@ -125,7 +125,7 @@ def test_a_failed_solve_is_retryable():
     another error stops the run."""
     from feluga.ksp import SolveFailed
     from twoasis.solvers.TPfracStep.adapt import retryable
-    assert retryable(SolveFailed("timestep 3: the coupled velocity-pressure solve", -9, 12))
+    assert retryable(SolveFailed("timestep 3: the coupled CH-NS solve", -9, 12))
     assert retryable(RuntimeError("Solution failed to converge in 100 iterations"))
     assert not retryable(RuntimeError("no such file"))
     assert not retryable(ValueError("did not converge"))

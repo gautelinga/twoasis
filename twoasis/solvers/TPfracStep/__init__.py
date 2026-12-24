@@ -30,6 +30,22 @@ __all__ = ["assemble_first_inner_iter", "velocity_tentative_assemble",
            "phase_field_schur_solver", "phase_field_krylov_solve", "coupled_solve"]
 
 
+def check_chns_options(chns_solve, initial_guess, dt_split_max, phase_refine):
+    """ValueError for a CH-NS step option (problems/TPfracStep/__init__.py) that is
+    unknown or does not fit the others."""
+    if chns_solve not in ("split", "coupled", "auto"):
+        raise ValueError("chns_solve={!r}: 'split', 'coupled' or 'auto'".format(chns_solve))
+    if chns_solve != "split" and phase_refine:
+        raise ValueError("chns_solve={!r} has no dual mesh: phase_refine=0".format(
+            chns_solve))
+    if dt_split_max is not None and chns_solve != "auto":
+        raise ValueError("dt_split_max is for chns_solve='auto' (here {!r})".format(
+            chns_solve))
+    if initial_guess not in ("previous", "extrapolated"):
+        raise ValueError("initial_guess={!r}: 'previous' or 'extrapolated'".format(
+            initial_guess))
+
+
 def krylov_solver_parameters(name, cfg, krylov_solvers):
     """Parameters for the Krylov solver whose settings are NS_parameters[name] (`cfg`).
 
@@ -410,6 +426,12 @@ def schur_coefficients(ctx, alpha, mobility, sigma_bar, epsilon):
 # The attribute of a phase-field KSP that holds alpha0 at its preconditioner's last build
 # (kept by the PETSc object: a solver's ksp() gives a new petsc4py one each call)
 BUILT = "twoasis_alpha0"
+
+
+def forget_phase_field_preconditioner(ksp):
+    """Have the phase-field KSP's preconditioner rebuilt on its next solve: its operator
+    changed in a way alpha0 does not show (chns_solve="auto" switching steps)."""
+    ksp.setAttr(BUILT, None)
 
 
 def reuse_phase_field_preconditioner(ksp, reuse, alpha):
@@ -796,9 +818,10 @@ def phase_field_system(phi, xi, g, eta, phi_1, u_adv, normal, M, sigma, sigma_ba
     term alpha0 times phi's mass matrix. a_pf_full holds that form, with alpha0 a
     Constant on the phase field's mesh (its second item), so that another alpha0 (a
     variable time step) does not make another form to compile; Apf_alpha holds the
-    alpha0 last set. Lpft is the right-hand side of the linearized potential. Mpf is
-    phi's mass matrix for products (its own block only: the mixed space's pattern holds
-    four) and its form.
+    alpha0 last set. a_pf_coupled is the same without the advection, for the coupled
+    CH-NS step, which has it in a block of its own (monolithic.py). Lpft is the
+    right-hand side of the linearized potential. Mpf is phi's mass matrix for products
+    (its own block only: the mixed space's pattern holds four) and its form.
     """
     fprime = potential_linear_derivative(phi, phi_1)
     fwprime = wall_potential_linear_derivative(phi, phi_1)
@@ -815,8 +838,9 @@ def phase_field_system(phi, xi, g, eta, phi_1, u_adv, normal, M, sigma, sigma_ba
               - sigma_bar * epsilon * inner(grad(phi), grad(eta)) * dx)
     alpha0 = constant_on(0.0, space_mesh(
         ufl.algorithms.extract_arguments(phi)[0].ufl_function_space()))
+    a_coupled = apft + a_rest + alpha0 * mass
     return dict(Apf=Mphi, Mpf=(assemble(mass, couplings="form"), mass), Lpft=Lpft,
-                a_pf_full=(a_pf + apft + a_rest + alpha0 * mass, alpha0),
+                a_pf_full=(a_pf + a_coupled, alpha0), a_pf_coupled=(a_coupled, alpha0),
                 Apf_alpha=np.full(1, np.nan))
 
 

@@ -153,7 +153,7 @@ KRYLOV_SETTINGS = ("krylov_solvers", "velocity_krylov_solver", "pressure_krylov_
 # The velocity update's own settings that are part of the scheme, not of its solver.
 VELOCITY_UPDATE_SCHEME = ("method", "low_memory_version")
 # Parameters a run stores itself, beside the defaults and the problem's.
-RUN_STATE = ("problem", "num_processes", "dt_1")
+RUN_STATE = ("problem", "num_processes", "dt_1", "chns_mode")
 
 
 def checkpoint_parameters(restart_folder):

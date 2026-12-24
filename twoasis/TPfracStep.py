@@ -109,11 +109,13 @@ if rotational and not hasattr(solver, "pressure_update"):
         raise ValueError("rotational=True: the {} solver has no rotational pressure "
                          "update".format(solver.__name__.split(".")[-1]))
     rotational = False
-if initial_guess not in ("previous", "extrapolated"):
-    raise ValueError("initial_guess={!r}: 'previous' or 'extrapolated'".format(initial_guess))
+twoasis.solvers.TPfracStep.check_chns_options(chns_solve, initial_guess, dt_split_max,
+                                               phase_refine)
 if dt_adapt and not hasattr(solver, "coupled_solve"):
     raise ValueError("dt_adapt: the {} solver has a fixed dt; use solver='BDF'".format(
         solver.__name__.split(".")[-1]))
+if chns_solve != "split":
+    velocity_pressure_solve = "coupled"   # part of the coupled CH-NS step
 if velocity_pressure_solve not in ("passes", "coupled"):
     raise ValueError("velocity_pressure_solve={!r}: 'passes' or 'coupled'".format(
         velocity_pressure_solve))
@@ -311,6 +313,9 @@ collect_garbage()
 # |div u| and |grad u| each stat_interval timesteps (Stats/divergence.dat)
 divergence_stats = twoasis.problems.TPfracStep.shared.DivergenceStats(u_, mesh, newfolder)
 
+# chns_solve="auto"'s choice of step (switch.py; None for the other chns_solve)
+chns_switch = vars().get("chns_switch")
+
 # The adaptive time step (None: dt fixed)
 adapt = (twoasis.solvers.TPfracStep.adapt.Controller(dt_adapt, dt, epsilon, VV['phig'],
                                                      mesh_comm(mesh))
@@ -471,6 +476,9 @@ while t < (T - tstep * DOLFIN_EPS) and not stop:
         tel.note(dt=dt, retries=attempt,
                  **{k: adapt.last[k] if adapt_e is not None else None
                     for k in ("e", "e_phi", "e_u")})
+    # chns_solve="auto": the step this one was (switch.py)
+    if chns_switch is not None:
+        tel.note(mode=chns_switch.mode)
 
     # temporal_hook may return a dict of values to update; None means nothing.
     # A returned stop=True ends the run after this step.
@@ -503,9 +511,14 @@ while t < (T - tstep * DOLFIN_EPS) and not stop:
         x_1[ci].axpy(1., x_[ci])
     collect_garbage()  # what this step dropped
 
-    # The next step's dt (dt_adapt); kept in NS_parameters, so that a checkpoint has it
+    # The next step's dt (dt_adapt) and, with chns_solve="auto", its mode (the split
+    # step's dt capped); kept in NS_parameters, so that a checkpoint has them
     if adapt is not None:
-        dt = adapt.next_dt(dt, adapt_e, t, T)
+        dt = adapt.next_dt(dt, adapt_e, t, T,
+                           limit=chns_switch.next_dt if chns_switch is not None else None)
+        NS_parameters["dt"] = dt
+    elif chns_switch is not None:
+        dt = chns_switch.next_dt(dt)
         NS_parameters["dt"] = dt
 
     # Print some information

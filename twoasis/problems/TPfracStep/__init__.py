@@ -52,8 +52,9 @@ NS_parameters.update(
     # pressure's is kept for the whole run anyway when its matrix is constant.
     velocity_preconditioner_steps=1,
     pressure_preconditioner_steps=1,
-    # The phase field's preconditioner: rebuilt every that many timesteps, and whenever the
-    # BDF coefficient alpha0 has changed by more than 10 % since it was built
+    # The phase field's preconditioner (also the coupled CH-NS step's S solve): rebuilt
+    # every that many timesteps, and whenever the BDF coefficient alpha0 has changed by
+    # more than 10 % since it was built (an adaptive dt)
     phase_field_preconditioner_steps=1,
     # The BDF solver's first guess for the split phase-field solve and the coupled solve
     # (velocity_pressure_solve="coupled"): "previous" (the last step's solution) or
@@ -75,9 +76,26 @@ NS_parameters.update(
     # "coupled" needs an inf-sup stable pair, velocity_degree > pressure_degree, and
     # leaves rotational and the passes' settings unused.
     velocity_pressure_solve="passes",
+    # How a BDF step couples the phase field to the flow: "split", the (phi, g) system
+    # first, advected by the extrapolated velocity, then the flow with the capillary
+    # force of the new phase field; "coupled", the phase field, chemical potential,
+    # velocity and pressure in one linear system (twoasis/solvers/TPfracStep/
+    # monolithic.py), solved by chns_solver's method; or "auto", split or coupled each
+    # step by dt (twoasis/solvers/TPfracStep/switch.py), the split step's dt capped at
+    # dt_split_max (required), its largest stable dt. "coupled" and "auto" solve the
+    # velocity and pressure together (velocity_pressure_solve="coupled") and need
+    # solver="BDF" and no dual mesh.
+    chns_solve="split",
+    dt_split_max=None,
     # Adaptive time step (solvers/TPfracStep/adapt.py): None (dt fixed) or a dict of
     # its settings, e.g. dict(tol_x=4e-5, rtol_u=1e-3, atol_u=1e-6, dt_max=25.6)
     dt_adapt=None,
+    # The coupled CH-NS step's solver: settings that differ from monolithic.DEFAULTS
+    # (twoasis/solvers/TPfracStep/monolithic.py), e.g. dict(method="direct"). method
+    # "iterative" (the default: FGMRES with a block preconditioner; inner_tolerance for
+    # its two inner solves, inner "lu", "lu_ns" or "lu_pf" for diagnosis) or "direct"
+    # (MUMPS LU, for small problems).
+    chns_solver={},
     backend="auto",      # dolfin, dolfinx, or auto: a restart's checkpoint's, else dolfin
                          # (chosen when twoasis.backend is imported; see its docstring)
     telemetry=False,     # write Stats/telemetry.jsonl: per-step times, Krylov iterations and
@@ -197,6 +215,8 @@ KRYLOV_TOLERANCES = dict(
     phase_field_krylov_solver=dict(relative_tolerance=1e-8, maximum_iterations=1000),
     # Tight: it sets the accuracy of the step's velocity and pressure.
     coupled_krylov_solver=dict(relative_tolerance=1e-8, maximum_iterations=200),
+    # The coupled CH-NS step's iterative solver (chns_solver method "iterative"), likewise.
+    chns_solver=dict(relative_tolerance=1e-8, maximum_iterations=200),
 )
 
 def velocity_tentative_hook(**NS_namespace):

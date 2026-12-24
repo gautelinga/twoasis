@@ -94,6 +94,7 @@ class Controller:
                 self.cfg["fast_cut_on"]))
         self.last = dict(e=float("nan"), e_phi=float("nan"), e_u=float("nan"))
         self.ceiling = None     # after a failed step: the largest dt to take
+        self.wanted = None      # next_dt's: the step the error allows before the limits
 
     def _phi_index(self, vec):
         if self._phi_local is None:
@@ -129,12 +130,18 @@ class Controller:
         self.last.update(e=max(e_phi, e_u), e_phi=e_phi, e_u=e_u)
         return self.last["e"]
 
-    def next_dt(self, dt, e, t, T):
-        """The step after one of size dt with error e (None: not measured)."""
+    def next_dt(self, dt, e, t, T, limit=None):
+        """The step after one of size dt with error e (None: not measured). Also sets
+        `wanted`, the step the error allows before the limits (safety e^(-1/2) dt;
+        None when not measured). `limit(new, wanted)`, when given, returns the step to
+        take instead of new, before the last steps are evened out (switch.Switch.next_dt:
+        the split step's cap)."""
         c = self.cfg
         new = dt
+        self.wanted = None
         if e is not None and np.isfinite(e):
             f = c["safety"] * e ** -0.5 if e > 0 else math.inf
+            self.wanted = dt * f
             f = min(c["grow"], max(c["shrink"], f))
             if (e if c["fast_cut_on"] == "e" else self.last["e_phi"]) <= c["fast_cut"]:
                 f = min(c["ramp"], max(1.0 / c["ramp"], f))
@@ -146,6 +153,8 @@ class Controller:
         new = max(c["dt_min"], new)
         if c["dt_max"] is not None:
             new = min(c["dt_max"], new)
+        if limit is not None:
+            new = limit(new, self.wanted)
         left = T - t
         if 0 < left < new * (1 + 1e-9):
             new = left

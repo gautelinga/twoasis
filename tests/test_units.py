@@ -641,3 +641,19 @@ def test_skew_convection_adds_no_energy():
     plain = -0.5 * dolfin.assemble(dolfin.div(w) * x * x * dolfin.dx)
     assert abs(energy[True]) < 1e-12 * abs(plain)
     assert abs(energy[False] - plain) < 1e-10 * abs(plain)
+
+
+def test_append_row_restart(tmp_path, monkeypatch):
+    """A restart's statistics: the rows written after the checkpoint are dropped, and a
+    file whose rows have another number of columns (code with other statistics) is moved
+    aside to <file>.<n>cols and started anew, so no file holds rows of two widths."""
+    from twoasis.problems.TPfracStep import shared
+    f = tmp_path / "tdata.dat"
+    f.write_text("1 0.1 5\n2 0.2 6\n3 0.3 7\n")
+    monkeypatch.setattr(shared, "_APPENDED", set())
+    shared.append_row(str(f), 3, "3 0.3 8\n")
+    assert f.read_text() == "1 0.1 5\n2 0.2 6\n3 0.3 8\n"
+    monkeypatch.setattr(shared, "_APPENDED", set())
+    shared.append_row(str(f), 3, "3 0.3 8 9\n")
+    assert f.read_text() == "3 0.3 8 9\n"
+    assert (tmp_path / "tdata.dat.3cols").read_text() == "1 0.1 5\n2 0.2 6\n3 0.3 8\n"

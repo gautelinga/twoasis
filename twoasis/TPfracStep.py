@@ -108,6 +108,8 @@ if rotational and not hasattr(solver, "pressure_update"):
         raise ValueError("rotational=True: the {} solver has no rotational pressure "
                          "update".format(solver.__name__.split(".")[-1]))
     rotational = False
+if initial_guess not in ("previous", "extrapolated"):
+    raise ValueError("initial_guess={!r}: 'previous' or 'extrapolated'".format(initial_guess))
 if velocity_pressure_solve not in ("passes", "coupled"):
     raise ValueError("velocity_pressure_solve={!r}: 'passes' or 'coupled'".format(
         velocity_pressure_solve))

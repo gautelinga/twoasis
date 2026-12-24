@@ -10,8 +10,8 @@ import math
 
 import numpy as np
 from twoasis.backend import (
-    as_vector, assemble, Constant, DOLFIN_EPS_LARGE, dot, dx, Function, grad,
-    inner, Timer)
+    as_backend_type, as_vector, assemble, Constant, DOLFIN_EPS_LARGE,
+    dot, dx, Function, grad, inner, Timer)
 from twoasis.problems import info_blue
 from twoasis.common.utilities import axpy, mult, pointwise
 from twoasis.solvers.TPfracStep import __all__ as _solver_all
@@ -20,6 +20,7 @@ from twoasis.solvers.TPfracStep import (
     incremental_pressure_assemble as pressure_assemble,
     incremental_pressure_solve as pressure_solve,
     incremental_velocity_update as velocity_update, krylov_get_solvers,
+    phase_field_solve as split_phase_field_solve,
     phase_field_system, PhaseFieldOnVelocitySpace, pressure_matrix, projection_solver,
     krylov_solver_parameters, rebuild_step, rotational_fields,
     rotational_pressure_update as pressure_update, set_mixed_fields, velocity_matrices,
@@ -95,7 +96,7 @@ def setup(u_components, u, v, p, q, bcs, #dt,
              for i, ui in enumerate(u_components)}
 
     phigradg = {ui: PhiGradRHS(q_['phig'], V, i)
-             for i, ui in enumerate(u_components)}
+                for i, ui in enumerate(u_components)}
 
     # Decide whether the first step of this run is first order (BDF1).
     #   True  -> BDF1 on the first step of a new run.
@@ -163,17 +164,21 @@ def setup(u_components, u, v, p, q, bcs, #dt,
     return d
 
 
-def coupled_solve(coupled, b_tmp, rho_inv_, alpha, dp_, tstep, velocity_preconditioner_steps,
-                  pressure_preconditioner_steps, constant_poisson_coefficient,
-                  **NS_namespace):
+def coupled_solve(coupled, b_tmp, x_, x_1, x_2, beta, u_components, rho_inv_, alpha, dp_, tstep,
+                  velocity_preconditioner_steps, pressure_preconditioner_steps,
+                  constant_poisson_coefficient, initial_guess, **NS_namespace):
     """Solve the step's velocity and pressure as one system (coupled.py), after
     assemble_first_inner_iter; the preconditioners are rebuilt as for the passes.
     Returns the number of iterations."""
-    return coupled.solve(
-        b_tmp, rho_inv_, alpha, dp_, tstep,
+    reuse = dict(
         reuse_velocity=not rebuild_step(tstep, velocity_preconditioner_steps),
         reuse_pressure=((constant_poisson_coefficient and tstep > 1)
                         or not rebuild_step(tstep, pressure_preconditioner_steps)))
+    if initial_guess == "extrapolated":
+        # the BDF extrapolation of the velocity and pressure as the first guess
+        for k in u_components + ['p']:
+            extrapolate(x_[k], beta, x_1[k], x_2[k])
+    return coupled.solve(b_tmp, rho_inv_, alpha, dp_, tstep, **reuse)
 
 get_solvers = krylov_get_solvers
 
@@ -278,6 +283,22 @@ def scalar_solve(ci, scalar_components, Ta, b, x_, bcs, c_sol,
     """Solve the scalar equations: none, scalars are not supported."""
     pass
 
+
+def extrapolate(y, beta, x_1, x_2):
+    """y = beta0 x_1 + beta1 x_2, the BDF extrapolation to the new time level (vectors)."""
+    y.zero()
+    y.axpy(float(beta[0]), x_1)
+    y.axpy(float(beta[1]), x_2)
+    as_backend_type(y).update_ghost_values()
+
+
+def phase_field_solve(x_, x_1, x_2, beta, initial_guess, **NS_namespace):
+    """Solve the (phi, g) system, from initial_guess."""
+    if initial_guess == "extrapolated":
+        extrapolate(x_['phig'], beta, x_1['phig'], x_2['phig'])
+    return split_phase_field_solve(x_=x_, **NS_namespace)
+
+
 def phase_field_assemble(t, tstep, dt, Apf, Mpf, Lpft, a_pf_full, Apf_alpha,
                          b, x_1, x_2, u_adv, u_components, alpha,
                          beta, bdf_order, bdf1_tstep, fpf, bpf, NS_parameters,
@@ -311,9 +332,7 @@ def phase_field_assemble(t, tstep, dt, Apf, Mpf, Lpft, a_pf_full, Apf_alpha,
 
     # Update u_adv used as convecting velocity
     for i, ui in enumerate(u_components):
-        u_adv[i].vector().zero()
-        u_adv[i].vector().axpy(beta[0], x_1[ui])
-        u_adv[i].vector().axpy(beta[1], x_2[ui])
+        extrapolate(u_adv[i].vector(), beta, x_1[ui], x_2[ui])
 
     t1 = Timer("Phase field assemble")
     assemble_phase_field_system(alpha[0], Apf, a_pf_full, Apf_alpha, Mpf,

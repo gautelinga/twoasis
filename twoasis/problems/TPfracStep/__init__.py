@@ -52,6 +52,16 @@ NS_parameters.update(
     # pressure's is kept for the whole run anyway when its matrix is constant.
     velocity_preconditioner_steps=1,
     pressure_preconditioner_steps=1,
+    # The phase field's preconditioner: rebuilt every that many timesteps, and whenever the
+    # BDF coefficient alpha0 has changed by more than 10 % since it was built
+    phase_field_preconditioner_steps=1,
+    # The BDF solver's first guess for the split phase-field solve and the coupled solve
+    # (velocity_pressure_solve="coupled"): "previous" (the last step's solution) or
+    # "extrapolated" (beta0 x^n + beta1 x^(n-1), the BDF extrapolation, second order).
+    # The stopping tests are relative to the initial residual, so a closer guess ends
+    # closer to the exact solve at the same tolerance; it saves iterations only where
+    # the absolute tolerance binds (slow flow) or with a looser relative tolerance
+    initial_guess="previous",
     # Stop the run with an error when the velocity change of the inner passes has
     # grown this many passes in a row while larger than the first pass's change: the
     # passes diverge, and the step's result would be garbage (0: never). The last
@@ -178,7 +188,9 @@ KRYLOV_TOLERANCES = dict(
     velocity_update_solver=dict(relative_tolerance=1e-8, maximum_iterations=200),
     # AMG converges in a few iterations; needing more means it has stalled.
     pressure_krylov_solver=dict(relative_tolerance=1e-6, maximum_iterations=100),
-    # Tight, since it sets the accuracy of the interface.
+    # Tight, since it sets the accuracy of the interface. This one and the coupled
+    # solver's are relative to the initial residual, the step's change (INITIAL_RESIDUAL
+    # in twoasis/solvers/TPfracStep/__init__.py), not to the right-hand side.
     phase_field_krylov_solver=dict(relative_tolerance=1e-8, maximum_iterations=1000),
     # Tight: it sets the accuracy of the step's velocity and pressure.
     coupled_krylov_solver=dict(relative_tolerance=1e-8, maximum_iterations=200),

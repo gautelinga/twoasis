@@ -35,19 +35,20 @@ from twoasis.backend import (
     TestFunction)
 from twoasis.common import telemetry
 from twoasis.problems import info_red
-from twoasis.solvers.TPfracStep import SINGULAR_BOOMERAMG
+from twoasis.solvers.TPfracStep import INITIAL_RESIDUAL, SINGULAR_BOOMERAMG
 
 
 def solver_options(cfg, dim, singular=False):
     """PETSc options for the coupled solver from its settings `cfg`: the outer
     solver_type, restarted every 100 iterations (fgmres, so that the inner solves may
-    also be Krylov ones, set in petsc_options), and one BoomerAMG cycle for each inner
+    also be Krylov ones, set in petsc_options), its convergence tested against the
+    initial residual (TPfracStep.INITIAL_RESIDUAL), and one BoomerAMG cycle for each inner
     solve (feluga.ksp.BOOMERAMG_3D's settings in 3D; SINGULAR_BOOMERAMG's for the pressure
     when its matrix is `singular`); cfg's petsc_options override them."""
     amg = dict(ksp.BOOMERAMG, **(ksp.BOOMERAMG_3D if dim == 3 else {}))
     options = {"ksp_type": ksp.KSP_NAMES.get(cfg.get("solver_type", "fgmres"),
                                              cfg.get("solver_type", "fgmres")),
-               "ksp_gmres_restart": 100}
+               "ksp_gmres_restart": 100, **INITIAL_RESIDUAL}
     for inner in ("u_", "p_"):
         options[inner + "ksp_type"] = "preonly"
         options.update({inner + k: v for k, v in amg.items()})

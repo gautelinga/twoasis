@@ -309,3 +309,88 @@ def test_coupled_iterations_independent_of_mesh(tmp_path):
         its.append([r["solvers"]["coupled"]["its"] for r in records])
     coarse, fine = its
     assert len(fine) == 5 and max(fine) <= 1.5 * max(coarse) and max(fine) < 25, its
+
+
+class FakeKSP:
+    """What the phase-field preconditioner's reuse functions use of a petsc4py KSP."""
+
+    class PC:
+        flag = None
+
+        def setReusePreconditioner(self, flag):
+            self.flag = flag
+
+    def __init__(self):
+        self.attrs = {}
+        self.pc = self.PC()
+
+    def getAttr(self, name):
+        return self.attrs.get(name)
+
+    def setAttr(self, name, value):
+        self.attrs[name] = value
+
+    def getPC(self):
+        return self.pc
+
+
+def test_reuse_phase_field_preconditioner():
+    """The phase field's preconditioner is kept only when asked and while alpha0 stays
+    within 10 % of the alpha0 it was built with (an adaptive dt rebuilds it)."""
+    from twoasis.solvers.TPfracStep import reuse_phase_field_preconditioner as reuse
+
+    ksp = FakeKSP()
+    steps = [(False, 1.0, False),   # first build
+             (True, 1.05, True),    # within 10 %
+             (False, 1.05, False),  # a rebuild step: built at 1.05 now
+             (True, 1.2, False),    # alpha0 moved by > 10 %: rebuilt at 1.2
+             (True, 1.25, True)]
+    for ask, alpha, keep in steps:
+        assert reuse(ksp, ask, alpha) is keep, (ask, alpha)
+        assert ksp.pc.flag is keep
+
+
+def test_phase_field_preconditioner_steps(tmp_path):
+    """phase_field_preconditioner_steps=5: the phase field's preconditioner is built on
+    the first step of every five, and on step 2, where alpha0 changes from BDF1's to
+    BDF2's; the run's result is unchanged (the Krylov solves converge to the same
+    tolerance)."""
+    every, fifth = tmp_path / "every", tmp_path / "fifth"
+    common = dict(QUIET, problem="Bubble2D", res=1 / 32, T=0.02, telemetry=True,
+                  velocity_pressure_solve="coupled")
+    for wd, steps in ((every, 1), (fifth, 5)):
+        wd.mkdir()
+    run_concurrently(lambda: run_twoasis(every, phase_field_preconditioner_steps=1, **common),
+                     lambda: run_twoasis(fifth, phase_field_preconditioner_steps=5, **common))
+    built = []
+    for wd in (every, fifth):
+        records = telemetry.read(str(wd / "results" / "data" / "1" / "Stats" / "telemetry.jsonl"))
+        built.append([r["tstep"] for r in records if r["solvers"]["phase_field"]["pc_setups"]])
+    assert built == [list(range(1, 11)), [1, 2, 6]]
+    assert_last_close(load_tdata(fifth), load_tdata(every),
+                      [("u0m", 1e-6), ("E_kin", 1e-6), ("E_int", 1e-6)],
+                      "phase field preconditioner steps")
+
+
+def test_extrapolated_initial_guess(tmp_path):
+    """initial_guess="extrapolated" (the BDF extrapolation as the Krylov solves' first
+    guess): at the same tolerance the result is at least twice as close to a
+    tight-tolerance run as with the previous step's solution as the guess (the stopping
+    test is relative to the initial residual, so a closer guess ends closer)."""
+    common = dict(BUBBLE, solver="BDF", T=0.02, velocity_pressure_solve="coupled")
+    tol = '{"relative_tolerance": %g, "absolute_tolerance": 1e-20, "maximum_iterations": 2000}'
+    wds = {k: tmp_path / k for k in ("ref", "previous", "extrapolated")}
+    for wd in wds.values():
+        wd.mkdir()
+    run_concurrently(
+        lambda: run_twoasis(wds["ref"], krylov_solvers=tol % 1e-12, **common),
+        lambda: run_twoasis(wds["previous"], initial_guess="previous",
+                            krylov_solvers=tol % 1e-6, **common),
+        lambda: run_twoasis(wds["extrapolated"], initial_guess="extrapolated",
+                            krylov_solvers=tol % 1e-6, **common))
+    ref = checkpoint_fields(wds["ref"])
+    err = {}
+    for k in ("previous", "extrapolated"):
+        f = checkpoint_fields(wds[k])
+        err[k] = max(np.linalg.norm(f[n] - ref[n]) / np.linalg.norm(ref[n]) for n in f)
+    assert err["previous"] < 1e-4 and err["extrapolated"] < err["previous"] / 2, err
